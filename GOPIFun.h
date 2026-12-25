@@ -69,6 +69,7 @@ public:
 	int wheel_balance = 0;
 	void wheel_pwm(int power, int &left, int &right);   // the two PWM values for a power
 	void set_power(int power);                          // write both PWM pins
+	void set_wheels(int left, int right);               // write each wheel's PWM (no balance applied)
 	GOPI();
 	void cleanGPIO();
 	void move_bot(int direction);

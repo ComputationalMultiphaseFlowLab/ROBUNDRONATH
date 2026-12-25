@@ -32,7 +32,7 @@ RCBOT: RCBot2.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
 	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot2.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o RCBot2.exe
 
 # RCBot3 on ROBU + rc_remote3 on the controller: hold-to-drive with a watchdog and ramping
-RCBOT3: RCBot3.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
+RCBOT3: RCBot3.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS) wheel_lock.h
 	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
@@ -57,6 +57,14 @@ floor_vision.o: floor_vision.cpp floor_vision.h
 # Burst-mode calibration on ROBU: wheel encoder counts per RCBot2 burst at several powers
 BURSTCAL: burst_cal.cpp
 	g++ -O2 -Wall burst_cal.cpp -lwiringPi -lpthread -o burst_cal.exe
+
+# straight_cal (on ROBU): measure the wheel power ratios for driving straight -> wheel_cal.txt
+STRAIGHTCAL: straight_cal.cpp wheel_lock.h GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
+	g++ -O2 -Wall GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ straight_cal.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o straight_cal.exe
+
+# wheel_lock_sim (anywhere): try the straight lock on a model of ROBU
+WHEELSIM: wheel_lock_sim.cpp wheel_lock.h
+	g++ -std=c++17 -O2 -Wall wheel_lock_sim.cpp -o wheel_lock_sim.exe
 
 # CRAZYBot (formerly AUTOBot): drives about on its own, steering around obstacles
 CRAZYBOT: CRAZYBot2.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)

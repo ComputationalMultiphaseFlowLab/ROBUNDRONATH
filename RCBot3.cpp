@@ -30,6 +30,11 @@
 //    RCBot3 starts client.exe, which streams video to the remote's computer, where
 //    rc_remote3 has started server.exe (object detection). The camera stops when the
 //    remote turns it off, quits, or has been silent for CAMERA_LINK_MS.
+//  * Straight lock (the remote's right stick double press, or G): driving straight ahead or back,
+//    the wheels' power is set from the encoders (wheel_lock.h), so ROBU holds the heading it
+//    started with, including the push of the front caster at a start from a stop; the wheel
+//    balance then steers. The wheels' power ratios come from wheel_cal.txt (straight_cal), and
+//    the lock refines and saves them as it drives. Not used in obstacle avoidance's steps.
 //
 //   Controller:   make REMOTE && ./rc_remote3.exe [host] [port]
 //                 Answer y to "Connect with ROBU?": it starts RCBot3 here over ssh
@@ -38,8 +43,9 @@
 //   Esc on the remote, or Ctrl-C on ROBU, stops the motors and exits.
 //
 // Packets (text, one per datagram):
-//   remote -> ROBU   "ROBU3 <seq> <dir> <speed> <balance> <pan> <tilt> <quit> [<camera> [<auto> [<snap>]]]"
-//                    (snap 1: the head goes nearly straight to pan/tilt instead of gliding: Follow Mickey)
+//   remote -> ROBU   "ROBU3 <seq> <dir> <speed> <balance> <pan> <tilt> <quit> [<camera> [<auto> [<snap> [<lock>]]]]"
+//                    (snap 1: the head goes nearly straight to pan/tilt instead of gliding: Follow Mickey;
+//                    lock 1: the straight lock, while the remote drives)
 //                    dir 0 stop, 1 forward, 2 left, 3 right, 4 backward; speed = PWM 0-1024;
 //                    balance as GOPI::wheel_balance (+n: left wheel 1.05^n x right, -n: right);
 //                    pan/tilt servo angles 0-180 (pan: larger = ROBU's left; tilt: larger = down,
@@ -68,7 +74,9 @@
 //                    head); then <ms> <pings> <reading_cm> <ping_ms> <done_goal> <done_why>: ROBU's
 //                    millis(), ultrasonic readings so far, the last one (-1 no echo, 500 nothing in
 //                    range) and the millis() its ping went out, and the last step ROBU ended itself
-//                    (-1 none; why 1 its edge limit, 2 something close ahead)
+//                    (-1 none; why 1 its edge limit, 2 something close ahead); then <lock>
+//                    <lock_edges>: the straight lock 0 off, 1 on, 2 holding a straight drive, and
+//                    how far off it is (edges, + the right wheel behind; one edge ~2.2 degrees)
 //   ROBU -> remote   "ROBU3S <cpu_pct> <load1> <ram_used_mb> <ram_total_mb> <temp_c> <throttled>
 //                    <wifi_dbm> <wifi_link> <uptime_s> <wifi_mbps> <tx_kbps> <rx_kbps> <ip> <ssid>"
 //                    once a second: ROBU's Pi (system panel). throttled = the firmware's
@@ -117,6 +125,7 @@
 #include "GPIOClass.h"
 #include "GPIOFun.h"
 #include "GOPIFun.h"
+#include "wheel_lock.h"
 using namespace std;
 
 static const int DEFAULT_PORT  = 9100;
@@ -508,6 +517,14 @@ int main(int argc, char** argv)
 	// avoidance: ROBU3B)
 	int remote_dir = 0, remote_speed = 500, remote_pan = 90, remote_tilt = 90, remote_balance = 0;
 	bool remote_snap = false;   // the remote asks for a quick head (Follow Mickey)
+	// straight lock (wheel_lock.h), asked for by the remote; only while the remote drives, never in a
+	// step of its obstacle avoidance (that sets the balance itself: trim and steering)
+	bool remote_lock = false;
+	WheelLock lock;
+	int lock_dir = 0;
+	if (lock.cal.load()) cout << "Wheel calibration from " << WHEEL_CAL_FILE << endl;
+	else cout << "No " << WHEEL_CAL_FILE << ": the straight lock steers on the encoders alone until it has learned" << endl;
+	int out_l = 0, out_r = 0;   // the PWM values written to the wheels
 	int target_dir = 0, target_speed = 500;
 	unsigned seen_pings = 0;
 	// obstacle avoidance's present step (ROBU3B), and how it ended
@@ -610,9 +627,9 @@ int main(int argc, char** argv)
 				continue;
 			}
 			unsigned int seq;
-			int dir, speed, balance, p, t, quit, cam = 0, autoreq = 0, snap = 0;
-			if (sscanf(buf, "ROBU3 %u %d %d %d %d %d %d %d %d %d", &seq, &dir, &speed, &balance, &p, &t,
-			           &quit, &cam, &autoreq, &snap) < 7) continue;   // older remotes send no camera, auto, snap fields
+			int dir, speed, balance, p, t, quit, cam = 0, autoreq = 0, snap = 0, lk = 0;
+			if (sscanf(buf, "ROBU3 %u %d %d %d %d %d %d %d %d %d %d", &seq, &dir, &speed, &balance, &p, &t,
+			           &quit, &cam, &autoreq, &snap, &lk) < 7) continue;   // older remotes send no camera, auto, snap, lock fields
 			bool new_peer = !have_remote || from.sin_addr.s_addr != peer.sin_addr.s_addr
 			                || from.sin_port != peer.sin_port;
 			bool stale_link = now - last_rx > (unsigned)WATCHDOG_MS;
@@ -648,6 +665,10 @@ int main(int argc, char** argv)
 			}
 			want_camera = cam == 1;
 			remote_snap = snap == 1;
+			if ((lk == 1) != remote_lock) {
+				remote_lock = lk == 1;
+				cout << "Straight lock " << (remote_lock ? "on" : "off") << endl;
+			}
 			remote_pan = p < 0 ? 0 : p > 180 ? 180 : p;
 			remote_tilt = t < 0 ? 0 : t > CAMERA_TILT_DOWN_MAX ? CAMERA_TILT_DOWN_MAX : t;
 		}
@@ -797,13 +818,31 @@ int main(int argc, char** argv)
 				if (cur_pwm < want_pwm) cur_pwm = want_pwm;
 			}
 		}
-		pi.set_power((int)cur_pwm);   // applies the wheel balance
+		// the wheels' power: the wheel balance, or the straight lock driving straight ahead or back
+		// (it holds the heading from the start of each straight drive; the balance then steers)
+		{
+			long el = encoder_edges(LEFT_ENCODER_PIN), er = encoder_edges(RIGHT_ENCODER_PIN);
+			bool use_lock = remote_lock && !brain_on && (cur_dir == 1 || cur_dir == 4) && cur_pwm > 0;
+			if (use_lock && (!lock.active() || lock_dir != cur_dir)) {
+				lock.start(cur_dir, now, el, er);
+				lock_dir = cur_dir;
+			}
+			if (!use_lock && lock.active()) {
+				lock.stop();
+				cout << "Straight lock: " << std::showpos << lock.error_edges() << std::noshowpos
+				     << " edges off at the end, " << lock.start_peak() << " at most in the start" << endl;
+				if (lock.learned() && lock.cal.save(WHEEL_CAL_FILE, "RCBot3"))
+					cout << "Straight lock: learned wheel ratios saved to " << WHEEL_CAL_FILE << endl;
+			}
+			if (lock.active()) lock.power(now, (int)cur_pwm, pi.wheel_balance, el, er, out_l, out_r);
+			else pi.wheel_pwm((int)cur_pwm, out_l, out_r);
+			pi.set_wheels(out_l, out_r);
+		}
 
 		// stall: a wheel powered (at least PWM_MIN) with no encoder edge for STALL_MS
 		{
 			long edges[2] = {encoder_edges(LEFT_ENCODER_PIN), encoder_edges(RIGHT_ENCODER_PIN)};
-			int pw[2];
-			pi.wheel_pwm((int)cur_pwm, pw[0], pw[1]);
+			int pw[2] = {out_l, out_r};
 			for (int i = 0; i < 2; i++) {
 				bool powered = cur_dir != 0 && pw[i] >= PWM_MIN;
 				if (!powered || edges[i] != stall_edges[i]) {
@@ -851,18 +890,19 @@ int main(int argc, char** argv)
 			tele_now = false;
 			int mm = distance_mm;
 			double distance = mm < 0 ? -1 : mm / 10.0;
-			int l, r;
-			pi.wheel_pwm((int)cur_pwm, l, r);
-			char msg[220];
+			int l = out_l, r = out_r;
+			char msg[240];
 			int cam_state = camera_on ? 1 : want_camera ? 2 : 0;
 			int smm = sample_mm;
-			int len = snprintf(msg, sizeof(msg), "ROBU3T %d %d %d %.0f %d %.1f %.1f %u %ld %ld %d %d %.0f %.0f %u %u %u %.1f %u %d %d",
+			int lock_state = !remote_lock ? 0 : lock.active() ? 2 : 1;
+			int len = snprintf(msg, sizeof(msg), "ROBU3T %d %d %d %.0f %d %.1f %.1f %u %ld %ld %d %d %.0f %.0f %u %u %u %.1f %u %d %d %d %.0f",
 			                   cur_dir,
 			                   l, r, distance, cam_state, wheel_speed_now(LEFT_ENCODER_PIN),
 			                   wheel_speed_now(RIGHT_ENCODER_PIN), ++tseq, encoder_edges(LEFT_ENCODER_PIN),
 			                   encoder_edges(RIGHT_ENCODER_PIN), (stalled[0] ? 1 : 0) | (stalled[1] ? 2 : 0),
 			                   brain_on ? 1 : 0, cam_pan, cam_tilt, std::min(now - head_still_since, 60000u), now,
-			                   (unsigned)sonar_pings, smm < 0 ? -1.0 : smm / 10.0, (unsigned)sample_t, done_goal, done_why);
+			                   (unsigned)sonar_pings, smm < 0 ? -1.0 : smm / 10.0, (unsigned)sample_t, done_goal, done_why,
+			                   lock_state, lock.active() ? lock.error_edges() : 0.0);
 			sendto(sock, msg, len, 0, (struct sockaddr*)&peer, sizeof(peer));
 		}
 	}

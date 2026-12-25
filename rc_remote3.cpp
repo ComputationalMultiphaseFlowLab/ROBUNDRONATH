@@ -54,7 +54,9 @@
 //   D-pad up / down    set speed +/-25 (hold to repeat)
 //   D-pad left / right wheel balance, as the left / right arrows (hold to repeat)
 //   X                  system panel on / off, as x
-//   right stick click  reset wheel balance (and the wheel speed bars' scale), as q
+//   right stick click  reset wheel balance (and the wheel speed bars' scale), as q;
+//                      double press: straight lock on / off (ROBU holds its heading on the
+//                      encoders driving straight ahead or back, wheel_lock.h), as g
 //   Y / B              yes / no to the start questions; in the window Y turns the camera
 //                      on / off and B changes the overlays, as v
 //   Back               stop ROBU and quit RCBot3, as Esc
@@ -179,6 +181,7 @@ static const double DRIVE_SWITCH = 1.3;      // a stick on a diagonal keeps its 
                                              // other axis is this much larger (no flicker)
 static const double CAMERA_EXPO = 2.0;       // camera speed ~ push^2
 static const Uint32 DPAD_REPEAT_DELAY_MS = 400, DPAD_REPEAT_MS = 100;
+static const Uint32 DOUBLE_PRESS_MS = 400;      // right stick: a second click within this toggles the straight lock
 // restart
 static const Uint32 RESTART_CONFIRM_MS = 3000;   // the second press must come within this
 static const int RESTART_DOWN_S = 15;           // after the reboot command: ROBU is going down
@@ -933,6 +936,7 @@ static const Binding BINDINGS[] = {
     {"Speed gears",          "1 - 6",            ""},
     {"Wheel balance",        "Left / Right",     "D-pad left / right"},
     {"Reset wheel balance",  "Q",                "Right stick click"},
+    {"Straight lock on/off", "G",                "Right stick double press"},
     {"Move camera (hold)",   "I  K  J  L",       "Left stick"},
     {"Centre camera",        "Space, M",         "Left stick click"},
     {"Camera on / off",      "C",                "Y"},
@@ -1254,7 +1258,7 @@ int main(int argc, char** argv) {
     printf("  x system panel on/off, h help (or click Help), o obstacle avoidance on/off\n");
     printf("Gamepad (works with the window in the background too):\n");
     printf("  right stick drive (push further = faster, up to the set speed),\n  left stick camera (click: centre)\n");
-    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance, X system panel on/off,\n  Y camera on/off, B overlays, Back = Esc,\n  LB obstacle avoidance on/off, RB floor camera on/off\n");
+    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance (double press: straight lock), X system panel on/off,\n  Y camera on/off, B overlays, Back = Esc,\n  LB obstacle avoidance on/off, RB floor camera on/off\n");
     printf("F1 or gamepad Start, pressed twice: restart ROBU (reboot, then reconnect)\n");
     printf("F2 pressed twice, or gamepad LT + RT held 1 s: shut ROBU down (power off its Pi)\n");
     printf("Gamepad A: help\n");
@@ -1291,6 +1295,10 @@ int main(int argc, char** argv) {
     int sent_dir = -1, sent_speed = -1, sent_balance = 99, sent_pan = -1, sent_tilt = -1;
     bool sent_camera = false;
     bool auto_req = false, sent_auto = false;   // obstacle avoidance asked for (gamepad LB)
+    bool wheel_lock = false, sent_lock = false;  // straight lock asked for (right stick double press, g)
+    Uint32 rstick_last = 0;                     // the last right stick click (double press)
+    int robu_lock = 0;                          // RCBot3's lock: 0 off, 1 on, 2 holding a straight drive
+    double robu_lock_edges = 0;                 // how far off it is (edges, + right wheel behind)
     Uint32 auto_req_since = 0;
     int robu_auto = 0;                        // RCBot3's obstacle avoidance: 0 off, 1 driving, 2 stopping,
                                               // 3 scanning, 4 turning, 5 backing up
@@ -1542,7 +1550,17 @@ int main(int argc, char** argv) {
                     dpad_button = b;
                     dpad_next = SDL_GetTicks() + DPAD_REPEAT_DELAY_MS;
                 } else if (b == SDL_CONTROLLER_BUTTON_X) toggle_stats();
-                else if (b == SDL_CONTROLLER_BUTTON_RIGHTSTICK) { balance = 0; wheel_scale = WHEEL_SCALE_MIN; }
+                else if (b == SDL_CONTROLLER_BUTTON_RIGHTSTICK) {
+                    balance = 0;   // a click resets the balance; a second one soon after toggles the lock
+                    wheel_scale = WHEEL_SCALE_MIN;
+                    Uint32 t = SDL_GetTicks();
+                    if (rstick_last && t - rstick_last <= DOUBLE_PRESS_MS) {
+                        wheel_lock = !wheel_lock;
+                        rstick_last = 0;
+                        printf("Straight lock %s\n", wheel_lock ? "on" : "off");
+                        fflush(stdout);
+                    } else rstick_last = t;
+                }
                 else if (b == SDL_CONTROLLER_BUTTON_LEFTSTICK) { pan = 90; tilt = 90; follow.manual(SDL_GetTicks()); }
                 else if (b == SDL_CONTROLLER_BUTTON_Y) { if (camera) camera_off(); else camera_on(); }
                 else if (b == SDL_CONTROLLER_BUTTON_B) press_b();
@@ -1590,6 +1608,12 @@ int main(int argc, char** argv) {
                 else if (repeat) { /* ignore */ }
                 else if (k >= SDLK_1 && k <= SDLK_6) speed = GEAR_PWM[k - SDLK_0];
                 else if (k == SDLK_q) { balance = 0; wheel_scale = WHEEL_SCALE_MIN; }
+                else if (k == SDLK_g) {
+                    wheel_lock = !wheel_lock;
+                    balance = 0;   // as the double press: the balance would steer the lock
+                    printf("Straight lock %s\n", wheel_lock ? "on" : "off");
+                    fflush(stdout);
+                }
                 else if (k == SDLK_SPACE || k == SDLK_m) { pan = 90; tilt = 90; follow.manual(SDL_GetTicks()); }
                 else if (k == SDLK_c) { if (camera) camera_off(); else camera_on(); }
                 else if (k == SDLK_v) press_b();
@@ -1744,15 +1768,16 @@ int main(int argc, char** argv) {
         if (follow_env_cam && !camera && link_up) { camera_on(); follow_env_cam = false; }
         bool other_changed = drive_speed != sent_speed || balance != sent_balance ||
                              ipan != sent_pan || itilt != sent_tilt || camera != sent_camera ||
-                             auto_req != sent_auto;
+                             auto_req != sent_auto || wheel_lock != sent_lock;
         if (!restarting && !robu_off && (dir != sent_dir || (other_changed && now - last_send >= CAMERA_SEND_MS) ||
             now - last_send >= HEARTBEAT_MS)) {
             last_send = now;
             char msg[80];
-            // last field: snap, a quick head for Follow Mickey (RCBot3 moves it nearly straight there)
-            int n = snprintf(msg, sizeof(msg), "ROBU3 %u %d %d %d %d %d 0 %d %d %d", ++seq, dir,
+            // snap, a quick head for Follow Mickey (RCBot3 moves it nearly straight there); last field:
+            // the straight lock
+            int n = snprintf(msg, sizeof(msg), "ROBU3 %u %d %d %d %d %d 0 %d %d %d %d", ++seq, dir,
                              drive_speed, balance, ipan, itilt, camera ? 1 : 0, auto_req ? 1 : 0,
-                             follow.snap() && !auto_req ? 1 : 0);
+                             follow.snap() && !auto_req ? 1 : 0, wheel_lock ? 1 : 0);
             send(sock, msg, n, 0);
             ride.cmd(now, seq, dir, drive_speed, balance, ipan, itilt, camera, auto_req);
             sent_dir = dir;
@@ -1762,6 +1787,7 @@ int main(int argc, char** argv) {
             sent_tilt = itilt;
             sent_camera = camera;
             sent_auto = auto_req;
+            sent_lock = wheel_lock;
         }
         bool moving = show_video || !held.empty() || stick_dir || dpad_button >= 0 ||
                       stick_push(lx) > 0 || stick_push(ly) > 0 || keys[SDL_SCANCODE_I] ||
@@ -1828,9 +1854,16 @@ int main(int argc, char** argv) {
             double wl = -1, wr = -1, reading = -1;
             unsigned ts = 0;
             long el = -1, er = -1;
-            int got = sscanf(buf, "ROBU3T %d %d %d %lf %d %lf %lf %u %ld %ld %d %d %d %d %u %u %u %lf %u %d %d", &robu_dir,
+            int lock_state = 0;
+            double lock_edges = 0;
+            int got = sscanf(buf, "ROBU3T %d %d %d %lf %d %lf %lf %u %ld %ld %d %d %d %d %u %u %u %lf %u %d %d %d %lf", &robu_dir,
                              &robu_left, &robu_right, &robu_dist, &cam, &wl, &wr, &ts, &el, &er, &stalled, &autostate,
-                             &hpan, &htilt, &hstill, &rms, &pings, &reading, &ping_t, &done_goal, &done_why);
+                             &hpan, &htilt, &hstill, &rms, &pings, &reading, &ping_t, &done_goal, &done_why,
+                             &lock_state, &lock_edges);
+            if (got >= 4) {
+                robu_lock = got >= 23 ? lock_state : 0;   // older RCBot3: no lock
+                robu_lock_edges = got >= 23 ? lock_edges : 0;
+            }
             if (got >= 4) {
                 last_telemetry = now;
                 robu_cam = got >= 5 ? cam : 0;
@@ -2086,8 +2119,8 @@ int main(int argc, char** argv) {
                  link ? (int)robu_dist : -2, robu_dir, robu_left, robu_right, ipan, itilt,
                  (int)camera, robu_cam, pad.gc != nullptr, (int)show_video,
                  link ? (int)lround(wheel_left * 10) : -9, link ? (int)lround(wheel_right * 10) : -9);
-        snprintf(shown_now + strlen(shown_now), sizeof(shown_now) - strlen(shown_now), " a%d%d",
-                 robu_auto, (int)auto_req);
+        snprintf(shown_now + strlen(shown_now), sizeof(shown_now) - strlen(shown_now), " a%d%d k%d%d%d",
+                 robu_auto, (int)auto_req, (int)wheel_lock, robu_lock, (int)lround(robu_lock_edges));
         bool changed = exposed || strcmp(shown_now, last_shown) != 0;
         if (!new_frame && (now - last_render < RENDER_MS || (!changed && now - last_render < REDRAW_MS)))
             continue;
@@ -2096,9 +2129,11 @@ int main(int argc, char** argv) {
         strcpy(last_shown, shown_now);
 
         // window title carries the text
-        char bal[24];
+        char bal[40];
         if (balance == 0) snprintf(bal, sizeof(bal), "equal");
         else snprintf(bal, sizeof(bal), "%s x%.2f", balance > 0 ? "left" : "right", pow(BALANCE_STEP, std::abs(balance)));
+        // the straight lock: asked for here; "?" until ROBU's telemetry says it has it
+        if (wheel_lock) strncat(bal, link && robu_lock ? " +lock" : " +lock?", sizeof(bal) - strlen(bal) - 1);
         const char* cam_text = !camera || !link ? "" : robu_cam == 1 ? "  camera on"
                                : robu_cam == 2 ? "  camera NOT running on ROBU" : "  camera off";
         bool stick_driving = held.empty() && stick_dir;
@@ -2134,6 +2169,11 @@ int main(int argc, char** argv) {
                      robu_left, robu_right,
                      robu_dist < 0 ? "none" : (std::to_string((int)robu_dist) + " cm").c_str(),
                      cam_text);
+        if (link && !robu_auto && robu_lock == 2) {
+            char lk[48];
+            snprintf(lk, sizeof(lk), "  straight lock %+.0f deg", -robu_lock_edges * 2.2);
+            strncat(title, lk, sizeof(title) - strlen(title) - 1);
+        }
         if (ride.on()) strncat(title, "   [REC]", sizeof(title) - strlen(title) - 1);
         if (strcmp(title, last_title) != 0) {
             SDL_SetWindowTitle(win, title);

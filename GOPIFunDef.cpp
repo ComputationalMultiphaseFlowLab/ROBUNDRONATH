@@ -202,6 +202,11 @@ void GOPI::set_power(int power)
 	pwmWrite(13, right);
 	pwmWrite(18, left);
 }
+void GOPI::set_wheels(int left, int right)
+{
+	pwmWrite(13, right);
+	pwmWrite(18, left);
+}
 void GOPI::cleanGPIO()
 {
 	cout << "App Stopped" << endl;
