@@ -72,12 +72,21 @@ bool YoloxDetector::load(const std::string& model_path) {
         Ort::SessionOptions so;
         so.SetIntraOpNumThreads(1);   // whatever CoreML cannot run stays on one CPU core
         // GPU, not the Neural Engine: on an M1 the Neural Engine is 3 times slower for YOLOX.
-        // The compiled model is cached, so later starts skip CoreML's compile.
+        // The compiled model is cached, so later starts skip CoreML's compile. ONNX Runtime finds
+        // the cached copy by the model's path, not its contents: a model replaced under the same
+        // name would run the old one. So each model's contents get their own cache folder.
         std::unordered_map<std::string, std::string> opts = {
             {"MLComputeUnits", "CPUAndGPU"}, {"ModelFormat", "MLProgram"}};
-        if (const char* home = std::getenv("HOME")) {
-            std::string cache = std::string(home) + "/Library/Caches/robu_yolox";
+        std::ifstream model_file(model_path, std::ios::binary);
+        if (const char* home = std::getenv("HOME"); home && model_file) {
+            unsigned long long h = 1469598103934665603ULL;   // FNV-1a over the model's bytes
+            char buf[1 << 16];
+            while (model_file.read(buf, sizeof(buf)) || model_file.gcount() > 0)
+                for (std::streamsize i = 0; i < model_file.gcount(); i++) h = (h ^ (unsigned char)buf[i]) * 1099511628211ULL;
+            std::string base = std::string(home) + "/Library/Caches/robu_yolox";
+            std::string cache = base + "/" + std::to_string(h);
             struct stat st;
+            mkdir(base.c_str(), 0755);
             if (mkdir(cache.c_str(), 0755) == 0 || (stat(cache.c_str(), &st) == 0 && S_ISDIR(st.st_mode)))
                 opts["ModelCacheDirectory"] = cache;
         }

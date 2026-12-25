@@ -2,6 +2,9 @@
 // ROBU that carries out its steps like RCBot3 (ROBU3B: turns and back-ups end on the encoders, a close reading stops it),
 // with Wi-Fi delays between, in a simulated room (sonar beam, wheels and coasting as calibrated on ROBU).
 //   make AVOID_SIM && ./avoid_sim.exe <world 0-2 fixed, 3+ random> [seconds 180] [camera 0/1] [one-way delay ms 5]
+//                                     [real sonar 0/1, default 1]
+// Real sonar (as on ROBU, 2026-12-25): a wall met at a shallow angle sends the echo away, so the sensor
+// hears nothing from it (only from its corners); turns slip by +-15%, left turns 8% short.
 #include <iostream>
 #include <cstdio>
 #include <cmath>
@@ -17,15 +20,24 @@ void box(double x, double y, double w, double h) {
 	walls.push_back({x, y, x + w, y}); walls.push_back({x + w, y, x + w, y + h});
 	walls.push_back({x + w, y + h, x, y + h}); walls.push_back({x, y + h, x, y});
 }
-double ray(double x, double y, double a) {   // cm to the nearest wall along angle a (rad)
+bool real_sonar = true;
+const double SPECULAR_DEG = 40;   // echoes come back from walls met within this of square on
+// cm to the nearest wall along angle a (rad); sonar: only walls that send an echo back
+double ray(double x, double y, double a, bool sonar = false) {
 	double best = 1e9, dx = cos(a), dy = sin(a);
 	for (auto& s : walls) {
 		double ex = s.x2 - s.x1, ey = s.y2 - s.y1, den = dx * ey - dy * ex;
 		if (fabs(den) < 1e-12) continue;
 		double t = ((s.x1 - x) * ey - (s.y1 - y) * ex) / den, u = ((s.x1 - x) * dy - (s.y1 - y) * dx) / den;
-		if (t > 0 && u >= 0 && u <= 1) best = min(best, t);
+		if (!(t > 0 && u >= 0 && u <= 1) || t >= best) continue;
+		if (sonar && real_sonar) {
+			double len = hypot(ex, ey), inc = acos(fabs(dx * ey - dy * ex) / len) * 180 / M_PI;   // from square on
+			double from_end = min(u, 1 - u) * len;
+			if (inc > SPECULAR_DEG && from_end > 3) { best = min(best, 1e8); continue; }   // blocks, but no echo
+		}
+		best = t;
 	}
-	return best;
+	return best >= 1e8 ? 1e9 : best;
 }
 double seg_dist(double px, double py, const Seg& s) {
 	double ex = s.x2 - s.x1, ey = s.y2 - s.y1, t = ((px - s.x1) * ex + (py - s.y1) * ey) / (ex * ex + ey * ey);
@@ -46,6 +58,7 @@ int main(int argc, char** argv) {
 	use_camera = argc > 3 && atoi(argv[3]);
 	double T = argc > 2 ? atof(argv[2]) : 180;
 	double lat_ms = argc > 4 ? atof(argv[4]) : 5;   // one-way Wi-Fi delay (ms), jittered
+	real_sonar = argc > 5 ? atoi(argv[5]) != 0 : true;
 	mt19937 rng(world + 7);
 	normal_distribution<double> noise(0, 0.5);
 	box(0, 0, 300, 250);                                  // room 3 m x 2.5 m (cm)
@@ -80,6 +93,7 @@ int main(int argc, char** argv) {
 	double edge_rate = 0; int done_goal = -1, done_why = 0; unsigned seen_pings = 0;
 	// the Mac's side
 	unsigned mac_pings = 0; int mac_done = -1; unsigned robu_clock = 0;
+	int close_calls = 0, hits = 0; bool was_hit_count = false; double near_ms = 0;
 	int collisions = 0; double minclear = 1e9, dist_cm = 0; long states[6] = {0}; int reflex = 0, limits = 0;
 	bool started = false;
 	for (unsigned now = 2; now < T * 1000; now += 2) {
@@ -96,7 +110,7 @@ int main(int argc, char** argv) {
 		if (!ping_busy && now >= next_ping) {
 			ping_busy = true; ping_start = now;
 			double a = th + (cam - 90) * M_PI / 180, d = 1e9;
-			for (double o = -12; o <= 12; o += 3) d = min(d, ray(x, y, a + o * M_PI / 180) / cos(o * M_PI / 180 * 0.5));
+			for (double o = -12; o <= 12; o += 3) d = min(d, ray(x, y, a + o * M_PI / 180, true) / cos(o * M_PI / 180 * 0.5));
 			ping_val = d > 400 ? 500 : d + noise(rng);
 			ping_done = now + (unsigned)(d > 400 ? 30 : d * 0.058) + 1;
 		}
@@ -139,7 +153,12 @@ int main(int argc, char** argv) {
 		if (pl > 1024) { pr = pr * 1024 / pl; pl = 1024; } if (pr > 1024) { pl = pl * 1024 / pr; pr = 1024; }
 		int sl = (cur_dir == 2 || cur_dir == 4) ? -1 : 1, sr = (cur_dir == 3 || cur_dir == 4) ? -1 : 1;
 		double tl = cur_dir ? sl * edges_per_s(pl, true) : 0, tr = cur_dir ? sr * edges_per_s(pr, false) : 0;
-		double spin = cur_dir == 2 || cur_dir == 3 ? 0.75 : 1;
+		static double slip = 1; static int slip_dir = 0;
+		if ((cur_dir == 2 || cur_dir == 3) && slip_dir != cur_dir && real_sonar) {   // a new spin: its own slip
+			slip = (1 + uniform_real_distribution<double>(-0.15, 0.15)(rng)) * (cur_dir == 2 ? 0.92 : 1);
+		}
+		slip_dir = cur_dir;
+		double spin = cur_dir == 2 || cur_dir == 3 ? 0.75 * slip : 1;
 		tl *= spin; tr *= spin;
 		double taul = cur_dir ? 0.08 : 0.25, taur = cur_dir ? 0.08 : 0.09;
 		vl += (tl - vl) * (1 - exp(-DT / taul)); vr += (tr - vr) * (1 - exp(-DT / taur));
@@ -156,6 +175,12 @@ int main(int argc, char** argv) {
 		accl += fabs(vl * DT); accr += fabs(vr * DT);
 		while (accl >= 1) { accl -= 1; el++; } while (accr >= 1) { accr -= 1; er++; }
 		double c = 1e9; for (auto& s : walls) c = min(c, seg_dist(x, y, s)); minclear = min(minclear, c);
+		static bool close_now = false;
+		if (c - R_BOT < 3 && !close_now) close_calls++;
+		close_now = c - R_BOT < 5 ? (close_now || c - R_BOT < 3) : false;
+		if (c - R_BOT < 10) near_ms += 2;
+		if (hit && !was_hit_count) hits++;
+		was_hit_count = hit;
 		// ---- the Mac ----
 		while (!to_mac.empty() && to_mac.front().at <= now) {
 			Tele t = to_mac.front(); to_mac.erase(to_mac.begin());
@@ -174,7 +199,7 @@ int main(int argc, char** argv) {
 			last_vis = now;
 			unsigned rnow = robu_clock + 3;
 			av.vision_seen(rnow);
-			if (now - head_still_since >= 500 && now - body_turn >= 500) {
+			if (now - head_still_since >= (unsigned)VISION_STILL_MS && now - body_turn >= (unsigned)VISION_STILL_MS) {   // as rc_remote3
 				double ang[32], rg[32];
 				for (int i = 0; i < 32; i++) {
 					double a = 26.75 - (i + 0.5) * 53.5 / 32;
@@ -188,6 +213,7 @@ int main(int argc, char** argv) {
 	}
 	double steps = std::max(1L, states[0] + states[1] + states[2] + states[3] + states[4] + states[5]);
 	printf("world %d: travelled %.1f m, collision steps %d, closest wall %.1f cm (body radius %.0f); ROBU ended %d steps itself (%d close readings)\n", world, dist_cm / 100, collisions, minclear, R_BOT, limits + reflex, reflex);
+	printf("hits %d, close calls (within 3 cm) %d, time within 10 cm of a wall %.0f%%\n", hits, close_calls, 100.0 * near_ms / (steps * 2));
 	printf("time: driving %.0f%%, stopping %.0f%%, scanning %.0f%%, turning %.0f%%, backing %.0f%%\n",
 	       100.0*states[1]/steps, 100.0*states[2]/steps, 100.0*states[3]/steps, 100.0*states[4]/steps, 100.0*states[5]/steps);
 }

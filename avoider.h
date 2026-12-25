@@ -20,10 +20,11 @@
 //   per edge (both wheels averaged, coasting included: a wheel track of about 13 cm); the sensor
 //   reads within 0.5 cm, and its readings are right about 60 ms after the head stops moving.
 static const int    AUTO_MIN_POWER    = 420;   // driving with little room (just above where the wheels start)
-static const int    AUTO_MAX_POWER    = 540;   // driving in the open (more barely goes faster)
+static const int    AUTO_MAX_POWER    = 490;   // driving in the open (540 before 2026-12-26: calmer, more time to react)
 static const double AUTO_SLOW_CM      = 40;    // this much room ahead or less: AUTO_MIN_POWER
-static const double AUTO_FAST_CM      = 120;   // this much or more: AUTO_MAX_POWER
-static const double AUTO_STOP_CM      = 18;    // stop this far from an obstacle, plus the distance covered in
+static const double AUTO_FAST_CM      = 140;   // this much or more: AUTO_MAX_POWER
+static const double AUTO_SPEED_UP     = 250;   // power rises at most this much a second (slowing down is at once)
+static const double AUTO_STOP_CM      = 20;    // stop this far from an obstacle, plus the distance covered in
 static const double AUTO_REACT_S      = 0.3;   // ... this time (sensor delay and coasting) at the present speed
 static const double AUTO_FAR_CM       = 250;   // longer readings, and nothing in range, count as this
 static const double AUTO_MM_PER_EDGE  = 5.1;   // 65 mm wheel, 40 edges a turn
@@ -34,21 +35,34 @@ static const int    AUTO_SCAN_STEP    = 18;    // degrees between scan readings 
 static_assert(90 % AUTO_SCAN_STEP == 0, "a scan must read straight ahead");   // 11 readings, about 2 s
 static const int    AUTO_HEAD_SETTLE_MS = 60;  // a reading counts from this long after the head stops
 static const double AUTO_BEAM_DEG     = 12;    // the sensor hears echoes from this far either side of its aim
-static const double AUTO_HALF_WIDTH_CM = 15;   // half ROBU's width plus a margin: the corridor it wants,
+static const double AUTO_HALF_WIDTH_CM = 18;   // half ROBU's width plus a margin: the corridor it wants,
 static const double AUTO_TIGHT_HALF_WIDTH_CM = 10;   // ... and, when nothing else is open, makes do with
 static const double AUTO_AHEAD_BIAS   = 0.25;  // a direction 90 degrees aside needs this much more room to win
-static const double AUTO_MIN_TURN_DEG = 20;    // the best way is closer to ahead than this: steer, no stop
+static const double AUTO_MIN_TURN_DEG = 36;    // the best way is closer to ahead than this: curve there, no spin
 static const double AUTO_BOXED_CM     = 35;    // no way with more room than this: back up and turn round
 static const double AUTO_CHECK_CM     = 40;    // after a turn, a quick look ahead (5 readings) needs this much
                                                // room ahead, or ROBU scans again from where it is now
 static const int    AUTO_MAX_SCANS    = 4;     // scans in a row without driving 20 cm: back up and turn round
-static const int    AUTO_GLANCE_MS    = 700;   // while driving with room ahead, glance aside this often,
+static const int    AUTO_GLANCE_MS    = 400;   // (sonar only)
+static const int    AUTO_GLANCE_CAMERA_MS = 900;   // with the camera's distances arriving   // while driving with room ahead, glance aside this often,
 static const int    AUTO_GLANCE_DEG   = 50;    // ... this far,
 static const double AUTO_GLANCE_MIN_CM = 45;   // ... only with at least this much room ahead
-static const double AUTO_SIDE_CM      = 35;    // a glance finds a wall closer than this (about 27 cm to the side): steer away
-static const double AUTO_SIDE_TURN_DEG = 15;   // ... by this much
-static const double AUTO_SIDE_STOP_CM = 20;    // a glance finds something closer than this: stop and scan
+static const double AUTO_SIDE_CM      = 40;    // a glance finds a wall closer than this (about 27 cm to the side): steer away
+static const double AUTO_SIDE_TURN_DEG = 25;   // ... by this much
+static const double AUTO_SIDE_STOP_CM = 25;    // a glance finds something closer than this: stop and scan
 static const int    AUTO_STEER        = 4;     // wheel balance steps to steer with (1.05^4: 22% faster on one side)
+static const int    AUTO_STEER_HARD   = 8;     // ... to curve round something (1.05^8: 48%: about 35 degrees a second)
+// rolling look (2026-12-26): something ahead within AUTO_PLAN_CM, but beyond the stopping distance plus
+// AUTO_PLAN_MARGIN_CM: slow down, look both ways (sonar at +-AUTO_PROBE_DEG, and the camera's last view)
+// while still rolling, and curve AUTO_CURVE_DEG toward the side with room, without stopping. Neither side
+// open: stop and scan. In the test of 2026-12-25 ROBU stood still 66% of the time, scanning
+static const double AUTO_PLAN_CM      = 70;
+static const double AUTO_PLAN_MARGIN_CM = 12;
+static const int    AUTO_PROBE_DEG    = 45;
+static const double AUTO_CURVE_DEG    = 40;
+static const int    AUTO_WALL_SLOW_MS = 1200;  // a glance found a wall within AUTO_SIDE_CM: slow for this long
+static const double AUTO_TURN_FIX_DEG = 12;    // a spin ended this far off: one correcting spin
+static const int    AUTO_LEARN_HOLD_MS = 700;  // camera still learning: hold the head ahead this long at a stop
 static const int    AUTO_TRIM_MS      = 250;   // straightness check from the encoders this often
 static const double AUTO_TRIM_TOL     = 0.03;  // (left - right) / (left + right) edges beyond this: trim a step
 static const int    AUTO_TRIM_INIT    = -2;    // right wheel 10% stronger: straight (calibration, and the user's
@@ -144,6 +158,9 @@ public:
         dir = 0;
         pan = 90;
     }
+    // the floor camera is on but not calibrated yet: it learns from the sonar on a still head
+    // looking ahead with ROBU stopped, so each stop holds the head ahead a moment before scanning
+    void camera_learning(unsigned now, bool learning) { learning_t = now; learning_now = learning; }
     // a camera floor message arrived (used or not): camera views are worth waiting for in scans
     void vision_seen(unsigned now) { vision_link = now; }
     // camera floor distances from a still head at head_pan: angle (degrees from the camera's
@@ -157,6 +174,10 @@ public:
             for (int i = 0; i < n && scan_vis_n < AUTO_VISION_POINTS; i++)
                 if (rng[i] > 0) scan_vis[scan_vis_n++] = {head_pan - 90 + ang[i], rng[i]};
         } else if (st == DRIVE && fabs(head_pan - 90) < 1.5) {
+            cam_n = std::min(n, 64);
+            std::copy(ang, ang + cam_n, cam_ang);
+            std::copy(rng, rng + cam_n, cam_rng);
+            cam_t = now;
             drive_vision(now, ang, rng, n);
         }
     }
@@ -190,7 +211,7 @@ public:
             speed = AUTO_TURN_POWER;
             pan = 90;
             double turned = fabs(heading - turn_from), rate = rate_edges * AUTO_DEG_PER_EDGE;
-            if (turned + coast_k * rate >= fabs(turn_goal)) {
+            if (turned + coast_k[turn_goal > 0] * rate >= fabs(turn_goal)) {
                 turned_at_stop = turned;
                 rate_at_stop = rate;
                 rest(N_TURNED, now);
@@ -242,8 +263,10 @@ private:
     unsigned arrived = 0;
     // turning
     double turn_goal = 0, turn_from = 0, turned_at_stop = 0, rate_at_stop = 0;
-    double coast_k = AUTO_TURN_COAST_S;
-    bool scan_after_turn = false;
+    double coast_k[2] = {AUTO_TURN_COAST_S, AUTO_TURN_COAST_S};   // right, left: they coast differently
+    bool scan_after_turn = false, fixing_turn = false;
+    unsigned learn_hold_until = 0, learning_t = 0;
+    bool learning_now = false;   // the floor camera learning, as of learning_t (frames keep it fresh)
     // backing up
     double backup_from = 0;
     bool escape = false;
@@ -253,8 +276,15 @@ private:
     int recent_n = 0, trim = AUTO_TRIM_INIT, steer = 0, glance = 0, last_glance_side = 1;
     unsigned still_since = 0, last_trim = 0, last_glance = 0, front_from = 0;
     long trim_el = 0, trim_er = 0;
-    double arc_goal = 0, arc_from = 0, front = -1;
-    bool arcing = false;
+    double arc_goal = 0, arc_from = 0, front = -1, speed_f = AUTO_MIN_POWER;
+    bool arcing = false, arc_rounding = false;   // arc_rounding: curving round something (a rolling look's)
+    // rolling look: 0 none, else the side being looked at (+1 left, -1 right); what each side showed
+    int probe = 0, probe_done = 0;
+    double probe_cm[2] = {-1, -1};
+    unsigned wall_slow_until = 0, probe_end = 0, prev_drive_t = 0;
+    double cam_ang[64], cam_rng[64];
+    int cam_n = 0;
+    unsigned cam_t = 0;
 
     void enter(State s, unsigned now)   // each state is a new motion step for ROBU
     {
@@ -310,15 +340,25 @@ private:
         case N_DRIVE:
             begin_drive(now);
             break;
-        case N_TURNED: {   // learn how far a spin coasts, from how far this one did
+        case N_TURNED: {   // learn how far a spin coasts, from how far this one did (each way its own)
             double turned = fabs(heading - turn_from), coast = turned - turned_at_stop;
+            int side = turn_goal > 0;
             if (rate_at_stop > 30) {
                 double k = coast / rate_at_stop;
                 k = k < 0.02 ? 0.02 : k > 0.25 ? 0.25 : k;
-                coast_k = 0.7 * coast_k + 0.3 * k;
+                coast_k[side] = 0.7 * coast_k[side] + 0.3 * k;
             }
-            say("Turned %.0f degrees (asked %.0f; coasting %.0f, now expecting %.2f s of speed)\n",
-                   turned, fabs(turn_goal), coast, coast_k);
+            say("Turned %.0f degrees %s (asked %.0f; coasting %.0f, now expecting %.2f s of speed)\n",
+                   turned, side ? "left" : "right", fabs(turn_goal), coast, coast_k[side]);
+            double off = fabs(turn_goal) - turned;   // + short, - too far
+            if (!fixing_turn && fabs(off) >= AUTO_TURN_FIX_DEG && fabs(turn_goal) < 170) {
+                say("%.0f degrees %s: correcting\n", fabs(off), off > 0 ? "short" : "too far");
+                bool then_scan = scan_after_turn;
+                turn(off * (turn_goal > 0 ? 1 : -1), then_scan, now);
+                fixing_turn = true;
+                break;
+            }
+            fixing_turn = false;
             begin_scan(now, !scan_after_turn);   // turned round: a full scan; else a look ahead
             break;
         }
@@ -345,6 +385,8 @@ private:
         scan_i = 0;
         arrived = 0;
         scan_vis_n = 0;
+        bool learning = learning_now && now - learning_t < 1000;
+        learn_hold_until = learning && !check ? now + AUTO_LEARN_HOLD_MS : now;
         enter(SCAN, now);
     }
     int scan_angle(int i) const { return scan_list[i] * AUTO_SCAN_STEP; }
@@ -417,6 +459,7 @@ private:
     void do_scan(unsigned now, bool fresh, double cm, unsigned ping_t, double head)
     {
         dir = 0;
+        if ((int)(learn_hold_until - now) > 0) { pan = 90; return; }   // the camera learns meanwhile
         int a = scan_angle(scan_i);
         pan = a;
         if (fabs(head - a) > 1) { arrived = 0; return; }
@@ -470,7 +513,7 @@ private:
             backup(true, now);
         } else if (fabs(h) < AUTO_MIN_TURN_DEG) {
             begin_drive(now);
-            if (h != 0) start_arc(h);
+            if (h != 0) start_arc(h, fabs(h) > 15);
         } else {
             turn(h, false, now);
         }
@@ -501,7 +544,7 @@ private:
         balance = 0;   // both wheels the same in a spin
         enter(TURN, now);
         limit_edges = fabs(deg) / AUTO_DEG_PER_EDGE;
-        coast_ms = (int)lround(coast_k * 1000);
+        coast_ms = (int)lround(coast_k[deg > 0] * 1000);
     }
     void backup(bool turn_round, unsigned now)
     {
@@ -529,15 +572,52 @@ private:
         trim_el = prev_el;
         trim_er = prev_er;
         speed = AUTO_MIN_POWER;
+        speed_f = AUTO_MIN_POWER;
+        probe = probe_done = 0;
+        probe_end = now;
+        prev_drive_t = 0;
         enter(DRIVE, now);
     }
-    void start_arc(double deg)
+    void start_arc(double deg, bool hard = false)
     {
         arc_goal = deg;
         arc_from = heading;
         arcing = true;
-        steer = deg > 0 ? -AUTO_STEER : AUTO_STEER;   // left: the right wheel stronger
+        int k = hard ? AUTO_STEER_HARD : AUTO_STEER;
+        steer = deg > 0 ? -k : k;   // left: the right wheel stronger
+        arc_rounding = false;
         last_side = deg > 0 ? 1 : -1;
+    }
+    // the camera's room toward heading_deg (left +) from its last view ahead, -1 if none recent
+    double camera_room(double heading_deg, unsigned now) const
+    {
+        if (!cam_n || now - cam_t > 800) return -1;
+        return vision_room(cam_ang, cam_rng, cam_n, heading_deg);
+    }
+    // the rolling look is done: curve toward the side with room, or stop and scan
+    void probe_decide(unsigned now)
+    {
+        double room[2];
+        for (int i = 0; i < 2; i++) {
+            int side = i ? 1 : -1;
+            double r = probe_cm[i] < 0 ? 0 : probe_cm[i];
+            double c = camera_room(side * AUTO_CURVE_DEG * 0.75, now);   // the camera sees about +-27 degrees
+            if (c >= 0) r = std::min(r, c + 10);
+            room[i] = r;
+        }
+        int best = room[1] > room[0] ? 1 : room[0] > room[1] ? 0 : (last_side > 0);
+        double need = std::max(front + 25, AUTO_PLAN_CM);
+        probe_end = now;
+        if (room[best] >= need) {
+            say("Something %.0f cm ahead: curving %s (%.0f cm that way, %.0f the other)\n", front,
+                best ? "left" : "right", room[best], room[1 - best]);
+            start_arc((best ? 1 : -1) * AUTO_CURVE_DEG, true);
+            arc_rounding = true;
+        } else {
+            say("Something %.0f cm ahead, little room either side (%.0f left, %.0f right): stopping to scan\n",
+                front, room[1], room[0]);
+            rest(N_SCAN, now);
+        }
     }
     void do_drive(unsigned now, bool fresh, double cm, unsigned ping_t, long el, long er, double head)
     {
@@ -558,7 +638,7 @@ private:
             long wl = el - trim_el, wr = er - trim_er;
             if (arcing) {
                 double left = arc_goal - (heading - arc_from);
-                if (left * arc_goal <= 0 || fabs(left) < 3) { arcing = false; steer = 0; }
+                if (left * arc_goal <= 0 || fabs(left) < 3) { arcing = arc_rounding = false; steer = 0; }
             } else if (now - since >= (unsigned)AUTO_TRIM_SETTLE_MS && wl + wr >= 20) {
                 double err = (double)(wl - wr) / (wl + wr);
                 if (err > AUTO_TRIM_TOL && trim > AUTO_TRIM_INIT - AUTO_TRIM_RANGE) trim--;
@@ -569,8 +649,29 @@ private:
             last_trim = now;
         }
         balance = trim + steer;
+        // the rolling look: each side in turn, the sonar's reading there kept
+        if (probe) {
+            speed = AUTO_MIN_POWER;
+            speed_f = AUTO_MIN_POWER;
+            int a = 90 + probe * AUTO_PROBE_DEG;
+            pan = a;
+            if (fabs(head - a) > 1) return;
+            if (!arrived) arrived = now ? now : 1;
+            if (!fresh || cm == -1 || (int)(ping_t - arrived) < AUTO_HEAD_SETTLE_MS) return;
+            probe_cm[probe > 0] = cm > AUTO_FAR_CM ? AUTO_FAR_CM : cm;
+            arrived = 0;
+            front_from = 0;
+            if (++probe_done < 2) { probe = -probe; return; }
+            probe = 0;
+            last_glance = now;
+            probe_decide(now);
+            return;
+        }
         // glance aside now and then while there is room ahead
-        if (!glance && !arcing && front >= AUTO_GLANCE_MIN_CM && now - last_glance >= (unsigned)AUTO_GLANCE_MS) {
+        // with the camera's distances arriving, glance less: it needs the head still (VISION_STILL_MS)
+        // to see, and it watches ahead and a little aside itself
+        unsigned glance_ms = now - vision_link < (unsigned)AUTO_VISION_MS ? AUTO_GLANCE_CAMERA_MS : AUTO_GLANCE_MS;
+        if (!glance && !arcing && front >= AUTO_GLANCE_MIN_CM && now - last_glance >= glance_ms) {
             glance = last_glance_side = -last_glance_side;
             arrived = 0;
         }
@@ -589,7 +690,8 @@ private:
             }
             if (side < AUTO_SIDE_CM) {
                 say("Wall %.0f cm to the %s: steering away\n", side, glance > 0 ? "left" : "right");
-                start_arc(-glance * AUTO_SIDE_TURN_DEG);
+                start_arc(-glance * AUTO_SIDE_TURN_DEG, side < (AUTO_SIDE_CM + AUTO_SIDE_STOP_CM) / 2);
+                wall_slow_until = now + AUTO_WALL_SLOW_MS;
             }
             glance = 0;
             last_glance = now;
@@ -619,9 +721,25 @@ private:
         }
         double room = front;   // the camera's room ahead too, if it is recent
         if (vis_front >= 0 && now - vis_front_t < 500) room = std::min(room, vis_front);
+        // something ahead, not yet close: look both ways while rolling, then curve round it
+        if (!arc_rounding && room < AUTO_PLAN_CM && room >= stop_cm + AUTO_PLAN_MARGIN_CM && now - probe_end >= 600) {
+            arcing = false;   // a gentle steer (a wall aside, the camera) gives way to a proper look
+            steer = 0;
+            probe = last_side > 0 ? 1 : -1;   // the side it last went to first
+            probe_done = 0;
+            probe_cm[0] = probe_cm[1] = -1;
+            arrived = 0;
+            glance = 0;
+            return;
+        }
         double f = (room - AUTO_SLOW_CM) / (AUTO_FAST_CM - AUTO_SLOW_CM);
         f = f < 0 ? 0 : f > 1 ? 1 : f;
-        speed = (int)(AUTO_MIN_POWER + f * (AUTO_MAX_POWER - AUTO_MIN_POWER));
+        double target = AUTO_MIN_POWER + f * (AUTO_MAX_POWER - AUTO_MIN_POWER);
+        if ((int)(wall_slow_until - now) > 0 || arcing) target = AUTO_MIN_POWER;   // near a wall, or curving
+        double dt = (now - since) > 0 && prev_drive_t ? (now - prev_drive_t) / 1000.0 : 0;
+        prev_drive_t = now;
+        speed_f = target < speed_f ? target : std::min(target, speed_f + AUTO_SPEED_UP * dt);   // gently up
+        speed = (int)lround(speed_f);
         // stuck against something soft: the wheels turn but the distance does not change
         bool in_range = front < AUTO_FAR_CM;
         if (in_range && (still_cm < 0 || fabs(front - still_cm) >= 1.5)) {

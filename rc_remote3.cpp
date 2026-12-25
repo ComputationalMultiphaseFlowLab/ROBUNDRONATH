@@ -103,6 +103,7 @@
 //
 // Needs SDL2 and OpenCV (macOS: brew install sdl2 opencv).
 
+#include <csignal>
 #include <SDL.h>
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -1063,6 +1064,9 @@ struct DetectionWorker {
 };
 
 int main(int argc, char** argv) {
+    // a write to a closed pipe or socket must not end the remote (it did mid-drive, 2026-12-26:
+    // SIGPIPE at 216 s of an obstacle avoidance test): the write just fails
+    signal(SIGPIPE, SIG_IGN);
     std::string host_name = argc > 1 ? argv[1] : DEFAULT_HOST;   // can change: see ask_after_failure
     const char* port = argc > 2 ? argv[2] : DEFAULT_PORT;
 
@@ -1981,6 +1985,12 @@ int main(int argc, char** argv) {
                                 fflush(stdout);
                             }
                         }
+                    }
+                    // the camera still learning: obstacle avoidance holds the head ahead at each stop
+                    // for it (the samples above), so it is soon calibrated and seeing for the avoider
+                    {
+                        std::lock_guard<std::mutex> lock(av_mutex);
+                        avoider.camera_learning(robu_clock + (now - robu_clock_at), !floor_cal.ok());
                     }
                     // to obstacle avoidance (here): only from a head held still and level, ROBU not
                     // turning or backing up (the frame is about 0.2 s old when it is analysed)
