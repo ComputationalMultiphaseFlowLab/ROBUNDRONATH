@@ -22,7 +22,7 @@ RCBOT3: RCBot3.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o
 	g++ GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
-RC_REMOTE3: rc_remote3.cpp $(VIDEO_OBJS)
+REMOTE: rc_remote3.cpp $(VIDEO_OBJS)
 	$(CXX) -std=c++17 -O2 -Wall rc_remote3.cpp $(VIDEO_OBJS) $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) -o rc_remote3.exe
 
 # shared by server.exe and rc_remote3: newest-frame video receiver, YOLOX detector
