@@ -3,6 +3,13 @@ UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
 OPENCV_FLAGS = -std=c++17 -Wno-dynamic-exception-spec $(shell PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig pkg-config --cflags --libs opencv5)
 CXXFLAGS += -std=c++17 -Wno-dynamic-exception-spec
+# ONNX Runtime, when unpacked here (the official onnxruntime-osx-arm64 release, outside the repo):
+# object detection then runs on the GPU through CoreML, YOLOX-tiny in 8 ms with the CPU left free
+# (yolox_detector.h). Without it, OpenCV DNN runs YOLOX-nano on the CPU as before.
+ORT_DIR ?= $(HOME)/MyCodes/third_party/onnxruntime-osx-arm64-1.32.0
+ifneq ($(wildcard $(ORT_DIR)/include/onnxruntime_cxx_api.h),)
+OPENCV_FLAGS += -DUSE_ORT -I$(ORT_DIR)/include -L$(ORT_DIR)/lib -lonnxruntime -Wl,-rpath,$(ORT_DIR)/lib
+endif
 else
 OPENCV_FLAGS = -I/usr/local/include/opencv4 -L/usr/local/lib -lopencv_dnn -lopencv_stitching -lopencv_superres -lopencv_videostab -lopencv_aruco -lopencv_bgsegm -lopencv_bioinspired -lopencv_ccalib -lopencv_dpm -lopencv_freetype -lopencv_fuzzy -lopencv_line_descriptor -lopencv_optflow -lopencv_reg -lopencv_saliency -lopencv_stereo -lopencv_structured_light -lopencv_phase_unwrapping -lopencv_rgbd -lopencv_surface_matching -lopencv_tracking -lopencv_datasets -lopencv_text -lopencv_face -lopencv_plot -lopencv_dnn -lopencv_xfeatures2d -lopencv_shape -lopencv_video -lopencv_ximgproc -lopencv_calib3d -lopencv_features2d -lopencv_flann -lopencv_xobjdetect -lopencv_objdetect -lopencv_ml -lopencv_xphoto -lopencv_highgui -lopencv_videoio -lopencv_imgcodecs -lopencv_photo -lopencv_imgproc -lopencv_core
 endif
@@ -29,14 +36,23 @@ RCBOT3: RCBot3.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
 	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
-REMOTE: rc_remote3.cpp $(VIDEO_OBJS)
-	$(CXX) -std=c++17 -O2 -Wall rc_remote3.cpp $(VIDEO_OBJS) $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) -o rc_remote3.exe
+REMOTE: rc_remote3.cpp $(VIDEO_OBJS) floor_vision.o floor_vision.h ride_log.h avoider.h
+	$(CXX) -std=c++17 -O2 -Wall rc_remote3.cpp $(VIDEO_OBJS) floor_vision.o $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) -o rc_remote3.exe
+# tests on the Mac: replay recorded rides through the floor camera (ride_logs/<ride> [--search] [--dump dir]),
+# and obstacle avoidance against a simulated ROBU and room
+FLOOR_TUNE: floor_tune.cpp floor_vision.o floor_vision.h yolox_detector.o
+	$(CXX) -std=c++17 -O2 -Wall floor_tune.cpp floor_vision.o yolox_detector.o $(OPENCV_FLAGS) -o floor_tune.exe
+AVOID_SIM: avoid_sim.cpp avoider.h
+	$(CXX) -std=c++17 -O2 -Wall avoid_sim.cpp -o avoid_sim.exe
 
 # shared by server.exe and rc_remote3: newest-frame video receiver, YOLOX detector
 video_receiver.o: video_receiver.cpp video_receiver.h config.h
 	$(CXX) -O2 -c video_receiver.cpp $(OPENCV_FLAGS)
 yolox_detector.o: yolox_detector.cpp yolox_detector.h
 	$(CXX) -O2 -c yolox_detector.cpp $(OPENCV_FLAGS)
+# rc_remote3's floor camera: where the floor ends in each frame (distances for obstacle avoidance)
+floor_vision.o: floor_vision.cpp floor_vision.h
+	$(CXX) -O2 -c floor_vision.cpp $(OPENCV_FLAGS)
 
 # Burst-mode calibration on ROBU: wheel encoder counts per RCBot2 burst at several powers
 BURSTCAL: burst_cal.cpp

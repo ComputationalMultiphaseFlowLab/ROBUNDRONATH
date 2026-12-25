@@ -18,6 +18,14 @@
 //    its own thread (a reading can take up to 60 ms), and the camera servos are set by
 //    writing the PCA9685's registers over I2C (about 0.3 ms) instead of calling servo.py
 //    (about 17 ms). servo.py is still used once at start, to initialise the PCA9685.
+//  * Obstacle avoidance (gamepad LB on the remote): decided on the remote's computer
+//    (rc_remote3, avoider.h: scans, the camera's floor view, where to go), so ROBU's Pi stays
+//    free. ROBU carries out each step itself (ROBU3B), with its own sensors and no round trip:
+//    a turn ends on the encoders (less the coasting the remote has learned), a back-up after so
+//    many edges, and driving ahead stops at once on a reading under the step's stop distance.
+//    Meanwhile ROBU sends telemetry every BRAIN_TELEMETRY_MS and at once on each ultrasonic
+//    reading, and its head moves straight to its angle (BRAIN_HEAD_DEG_PER_S). ROBU stops if
+//    the steps stop coming for WATCHDOG_MS.
 //  * Camera: when the remote asks for it (rc_remote3 asks "Camera on?" at start),
 //    RCBot3 starts client.exe, which streams video to the remote's computer, where
 //    rc_remote3 has started server.exe (object detection). The camera stops when the
@@ -30,19 +38,37 @@
 //   Esc on the remote, or Ctrl-C on ROBU, stops the motors and exits.
 //
 // Packets (text, one per datagram):
-//   remote -> ROBU   "ROBU3 <seq> <dir> <speed> <balance> <pan> <tilt> <quit> [<camera>]"
+//   remote -> ROBU   "ROBU3 <seq> <dir> <speed> <balance> <pan> <tilt> <quit> [<camera> [<auto> [<snap>]]]"
+//                    (snap 1: the head goes nearly straight to pan/tilt instead of gliding: Follow Mickey)
 //                    dir 0 stop, 1 forward, 2 left, 3 right, 4 backward; speed = PWM 0-1024;
 //                    balance as GOPI::wheel_balance (+n: left wheel 1.05^n x right, -n: right);
-//                    pan/tilt servo angles 0-180 (pan: larger = ROBU's left; tilt: larger = down);
-//                    quit 1 = stop and exit RCBot3; camera 1 = stream video to the remote
+//                    pan/tilt servo angles 0-180 (pan: larger = ROBU's left; tilt: larger = down,
+//                    held at CAMERA_TILT_DOWN_MAX or less);
+//                    quit 1 = stop and exit RCBot3; camera 1 = stream video to the remote;
+//                    auto: ignored (obstacle avoidance runs on the remote: ROBU3B)
+//   remote -> ROBU   "ROBU3B <seq> <goal> <dir> <speed> <balance> <pan> <limit_edges> <coast_ms> <stop_cm>"
+//                    a step of the remote's obstacle avoidance (while these come, ROBU3's dir, speed,
+//                    balance, pan and tilt are ignored; tilt is level): goal numbers the step (-1:
+//                    avoidance off); limit_edges > 0: the step ends after that many encoder edges
+//                    (both wheels averaged, counted once the motors run its way), less the edges
+//                    coast_ms of the present speed will add; stop_cm > 0, driving ahead: it ends on
+//                    a reading under stop_cm from a head settled straight ahead. An ended step
+//                    keeps ROBU stopped until the next goal. Optional last field: the <ms> of the
+//                    telemetry the step answers (ROBU logs the decision loop's delay from it)
 //   ROBU -> remote   "ROBU3T <dir> <pwm_left> <pwm_right> <distance_cm> <camera> <speed_left> <speed_right>
-//                    <tseq> <edges_left> <edges_right> <stalled>"
+//                    <tseq> <edges_left> <edges_right> <stalled> <auto> <pan> <tilt> <still_ms>"
 //                    distance -1 = no echo; camera 0 off, 1 streaming, 2 asked for but not running;
 //                    wheel speeds from the encoders (wheel_speed_now: get_speed's units);
 //                    tseq numbers the telemetry (the remote counts the loss from ROBU);
 //                    edges: encoder edges since RCBot3 started (odometer); stalled: bit 1 left,
 //                    bit 2 right: powered but no encoder edge for STALL_MS (stuck, or the
-//                    encoder disc is not passing through its sensor)
+//                    encoder disc is not passing through its sensor); auto: 1 while ROBU3B steps
+//                    come; pan, tilt: where the head is (degrees); still_ms: how long it has been
+//                    there (the remote learns its floor camera calibration only from a still, level
+//                    head); then <ms> <pings> <reading_cm> <ping_ms> <done_goal> <done_why>: ROBU's
+//                    millis(), ultrasonic readings so far, the last one (-1 no echo, 500 nothing in
+//                    range) and the millis() its ping went out, and the last step ROBU ended itself
+//                    (-1 none; why 1 its edge limit, 2 something close ahead)
 //   ROBU -> remote   "ROBU3S <cpu_pct> <load1> <ram_used_mb> <ram_total_mb> <temp_c> <throttled>
 //                    <wifi_dbm> <wifi_link> <uptime_s> <wifi_mbps> <tx_kbps> <rx_kbps> <ip> <ssid>"
 //                    once a second: ROBU's Pi (system panel). throttled = the firmware's
@@ -58,6 +84,7 @@
 //                    ROBU3H; command packets received and expected (from their numbers) since
 //                    then: the loss toward ROBU
 //   remote -> ROBU   "ROBU3P <id>"  ping: answered at once with "ROBU3Q <id>" (round-trip delay)
+//   (ROBU3V, the camera's floor distances, is no longer sent: the remote uses them itself)
 
 #include <iostream>
 #include <cstdio>
@@ -106,7 +133,17 @@ static const double CAMERA_SMOOTH_S = 0.08;   // camera glides toward the remote
                                               // constant: late or bunched Wi-Fi packets and 1-degree steps
                                               // then give smooth motion instead of stop-and-go
 static const double CAMERA_DEG_PER_S = 300;   // ... and at most this fast
+// snap (the remote's Follow Mickey, ROBU3's snap field): the head goes nearly straight to each angle,
+// the remote's angles being steady (28 a second, already smoothed there) and quickness what counts
+static const double CAMERA_SNAP_S = 0.02, CAMERA_SNAP_DEG_PER_S = 500;
 static const int TRIG = 23, ECHO = 24;   // HC-SR04
+static const int CAMERA_TILT_DOWN_MAX = 129;  // lowest the camera may look (larger tilt = down; 90 level),
+                                              // measured 2026-12-25; whatever the remote sends
+// obstacle avoidance runs on the remote's computer (rc_remote3, avoider.h); ROBU carries out its
+// motion steps (ROBU3B): the head moves straight to its angle at this speed meanwhile
+static const double BRAIN_HEAD_DEG_PER_S = 400;
+static const int BRAIN_TELEMETRY_MS = 20;   // telemetry this often meanwhile, and at once on each reading
+static const int BRAIN_SETTLE_MS = 60;      // a reading counts for ROBU's own stop from this long after the head stops
 static const int CAMERA_LINK_MS  = 3000; // camera off when the remote has been silent this long
 static const int CAMERA_RETRY_MS = 5000; // if client.exe dies while wanted, start it again after this
 
@@ -379,6 +416,7 @@ static bool camera_running()
 }
 
 
+
 int main(int argc, char** argv)
 {
 	int port = argc > 1 ? atoi(argv[1]) : DEFAULT_PORT;
@@ -406,6 +444,14 @@ int main(int argc, char** argv)
 		pi.cleanGPIO();
 		return 1;
 	}
+	// commands and telemetry go out ahead of the video: Wi-Fi (WMM) sends packets marked
+	// expedited (DSCP EF) from its voice queue. Without it, telemetry waited behind video
+	// frames: the decision loop's delay rose from 10 ms to 35 ms, at times 200 ms (2026-12-25)
+	{
+		int tos = 0xb8, prio = 6;
+		setsockopt(sock, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+		setsockopt(sock, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
+	}
 
 	double pan = 90, tilt = 90;              // angles sent to the servos
 	double cam_pan = 90, cam_tilt = 90;      // smoothed camera position
@@ -432,14 +478,23 @@ int main(int argc, char** argv)
 		}
 	});
 	std::atomic<unsigned> sonar_pings(0), sonar_echoes(0), sonar_far(0);   // for ROBU3H
+	std::atomic<int> sample_mm(-1);          // the last reading for obstacle avoidance: 5000 = nothing in range
+	std::atomic<unsigned> sample_t(0);       // ... and millis() when its ping was sent
+	std::atomic<bool> avoiding(false);       // the remote's obstacle avoidance on: read the sensor faster
 	std::thread sensor([&] {
 		while (!stop_requested) {
+			unsigned t = millis();
 			double d = read_distance_cm();
-			sonar_pings++;
+			// under 2 cm is not a reading (the sensor's least range): seen as 0 cm when the
+			// battery sags (test 2026-12-25), and taken for an obstacle it made ROBU back up
+			if (d >= 0 && d < 2) d = -1;
+			sample_t = t;
+			distance_mm = d < 0 ? -1 : (int)(d * 10);
+			sample_mm = d == -2 ? 5000 : d < 0 ? -1 : (int)(d * 10);
 			if (d != -1) sonar_echoes++;
 			if (d == -2) sonar_far++;
-			distance_mm = d < 0 ? -1 : (int)(d * 10);
-			delay(100);
+			sonar_pings++;                   // last: a new reading is complete
+			delay(avoiding ? 40 : 100);      // 40 ms: the echoes of the last ping have died away
 		}
 	});
 	bool restore_power_save = wifi_power_save_was_on();
@@ -449,8 +504,22 @@ int main(int argc, char** argv)
 		restore_power_save = false;
 	cout << "RCBot3 listening for rc_remote3 on UDP port " << port << endl;
 
-	// what the remote asks for
+	// what the remote asks for, and what ROBU does (the remote's driving, or a step of its obstacle
+	// avoidance: ROBU3B)
+	int remote_dir = 0, remote_speed = 500, remote_pan = 90, remote_tilt = 90, remote_balance = 0;
+	bool remote_snap = false;   // the remote asks for a quick head (Follow Mickey)
 	int target_dir = 0, target_speed = 500;
+	unsigned seen_pings = 0;
+	// obstacle avoidance's present step (ROBU3B), and how it ended
+	bool brain_on = false, goal_counting = false, goal_ended = false, tele_now = false;
+	unsigned brain_seq = 0, brain_rx = 0;
+	int brain_goal = -1, brain_dir = 0, brain_speed = 0, brain_balance = 0, brain_pan = 90, brain_coast_ms = 0;
+	double brain_limit = 0, brain_stop_cm = 0;
+	long goal_el = 0, goal_er = 0, rate_e = 0;
+	unsigned rate_t = 0;
+	double edge_rate = 0;                    // edges/s, both wheels averaged
+	int done_goal = -1, done_why = 0;        // the last step ROBU ended itself: 1 its edge limit, 2 something close
+	unsigned loop_sum = 0, loop_n = 0, loop_max = 0, loop_report = 0;   // telemetry -> its step back, ms
 	unsigned int last_seq = 0;
 	unsigned int last_rx = 0;
 	bool have_remote = false, watchdog_stopped = true;
@@ -458,6 +527,10 @@ int main(int argc, char** argv)
 	memset(&peer, 0, sizeof(peer));
 	// what the motors are doing
 	int cur_dir = 0;
+	// head held still (the remote's floor camera learns only from a still head; ROBU's own stop
+	// uses readings from a settled head)
+	unsigned head_still_since = 0;
+	double still_pan = -1, still_tilt = -1;
 	double cur_pwm = 0;
 	unsigned int last_tick = millis(), last_telemetry = 0, last_system = 0;
 	// health: command packets received / expected, telemetry numbering, ultrasound counts
@@ -485,13 +558,51 @@ int main(int argc, char** argv)
 
 		// read every waiting packet; the newest one wins
 		while (ready > 0) {
-			char buf[128];
+			char buf[512];   // ROBU3V (camera floor distances) is ~350 bytes
 			struct sockaddr_in from;
 			socklen_t flen = sizeof(from);
 			ssize_t n = recvfrom(sock, buf, sizeof(buf) - 1, MSG_DONTWAIT,
 			                     (struct sockaddr*)&from, &flen);
 			if (n <= 0) break;
 			buf[n] = 0;
+			if (!strncmp(buf, "ROBU3B ", 7)) {   // a step of the remote's obstacle avoidance
+				unsigned bseq, answers = 0;
+				int g, d, sp, bal, bp, cms;
+				double lim, scm;
+				int got = sscanf(buf, "ROBU3B %u %d %d %d %d %d %lf %d %lf %u", &bseq, &g, &d, &sp, &bal, &bp, &lim, &cms,
+				                 &scm, &answers);
+				if (got < 9) continue;
+				if (got == 10 && answers && now - answers < 5000) {   // the telemetry it answers: the loop's delay
+					loop_sum += now - answers;
+					loop_n++;
+					loop_max = std::max(loop_max, now - answers);
+				}
+				if (!have_remote || from.sin_addr.s_addr != peer.sin_addr.s_addr) continue;
+				if (brain_on && bseq <= brain_seq && now - brain_rx <= (unsigned)WATCHDOG_MS) continue;   // out of order
+				brain_seq = bseq;
+				brain_rx = now;
+				last_rx = now;
+				if (g < 0) {   // avoidance off
+					if (brain_on) cout << "Obstacle avoidance off (the remote)" << endl;
+					brain_on = false;
+					continue;
+				}
+				if (!brain_on) cout << "Obstacle avoidance on (decided on the remote)" << endl;
+				brain_on = true;
+				if (g != brain_goal) {   // a new step: count its edges once the motors run its way
+					brain_goal = g;
+					goal_counting = false;
+					goal_ended = false;
+				}
+				brain_dir = (d >= 0 && d <= 4) ? d : 0;
+				brain_speed = sp < 0 ? 0 : sp > 1024 ? 1024 : sp;
+				brain_balance = bal < -MAX_BALANCE ? -MAX_BALANCE : bal > MAX_BALANCE ? MAX_BALANCE : bal;
+				brain_pan = bp < 0 ? 0 : bp > 180 ? 180 : bp;
+				brain_limit = lim;
+				brain_coast_ms = cms < 0 ? 0 : cms > 500 ? 500 : cms;
+				brain_stop_cm = scm;
+				continue;
+			}
 			if (!strncmp(buf, "ROBU3P ", 7)) {   // ping: answer at once
 				char reply[64];
 				int len = snprintf(reply, sizeof(reply), "ROBU3Q %.40s", buf + 7);
@@ -499,9 +610,9 @@ int main(int argc, char** argv)
 				continue;
 			}
 			unsigned int seq;
-			int dir, speed, balance, p, t, quit, cam = 0;
-			if (sscanf(buf, "ROBU3 %u %d %d %d %d %d %d %d", &seq, &dir, &speed, &balance, &p, &t,
-			           &quit, &cam) < 7) continue;   // older remotes send no camera field
+			int dir, speed, balance, p, t, quit, cam = 0, autoreq = 0, snap = 0;
+			if (sscanf(buf, "ROBU3 %u %d %d %d %d %d %d %d %d %d", &seq, &dir, &speed, &balance, &p, &t,
+			           &quit, &cam, &autoreq, &snap) < 7) continue;   // older remotes send no camera, auto, snap fields
 			bool new_peer = !have_remote || from.sin_addr.s_addr != peer.sin_addr.s_addr
 			                || from.sin_port != peer.sin_port;
 			bool stale_link = now - last_rx > (unsigned)WATCHDOG_MS;
@@ -523,19 +634,86 @@ int main(int argc, char** argv)
 				stop_requested = true;
 				break;
 			}
-			target_dir = (dir >= 0 && dir <= 4) ? dir : 0;
-			target_speed = speed < 0 ? 0 : speed > 1024 ? 1024 : speed;
+			remote_dir = (dir >= 0 && dir <= 4) ? dir : 0;
+			remote_speed = speed < 0 ? 0 : speed > 1024 ? 1024 : speed;
+			(void)autoreq;   // obstacle avoidance now runs on the remote (ROBU3B)
 			if (balance < -MAX_BALANCE) balance = -MAX_BALANCE;
 			if (balance > MAX_BALANCE) balance = MAX_BALANCE;
-			if (balance != pi.wheel_balance) {
+			if (balance != remote_balance) {
+				remote_balance = balance;
 				pi.wheel_balance = balance;
 				int l, r;
-				pi.wheel_pwm(target_speed, l, r);
+				pi.wheel_pwm(remote_speed, l, r);
 				cout << "Wheel balance " << balance << " (PWM left " << l << ", right " << r << ")" << endl;
 			}
 			want_camera = cam == 1;
-			target_pan = p < 0 ? 0 : p > 180 ? 180 : p;
-			target_tilt = t < 0 ? 0 : t > 180 ? 180 : t;
+			remote_snap = snap == 1;
+			remote_pan = p < 0 ? 0 : p > 180 ? 180 : p;
+			remote_tilt = t < 0 ? 0 : t > CAMERA_TILT_DOWN_MAX ? CAMERA_TILT_DOWN_MAX : t;
+		}
+
+		// obstacle avoidance's step: ROBU ends it itself on its edge limit (a turn, less the coasting
+		// expected at this speed; a back-up) or, driving ahead, on a reading under its stop distance
+		if (brain_on && now - brain_rx > (unsigned)WATCHDOG_MS) {
+			cout << "Obstacle avoidance: nothing from the remote: stopping" << endl;
+			brain_on = false;
+		}
+		avoiding = brain_on;
+		if (loop_n && now - loop_report >= 1000) {
+			cout << "Decision loop (telemetry to the remote's step back): " << loop_sum / loop_n << " ms average, "
+			     << loop_max << " ms most, " << loop_n << " steps" << endl;
+			loop_sum = loop_n = loop_max = 0;
+			loop_report = now;
+		}
+		{
+			long el = encoder_edges(LEFT_ENCODER_PIN), er = encoder_edges(RIGHT_ENCODER_PIN);
+			if (now - rate_t >= 50) {
+				if (rate_t) edge_rate = (el + er - rate_e) / 2.0 / ((now - rate_t) / 1000.0);
+				rate_e = el + er;
+				rate_t = now;
+			}
+			unsigned pings = sonar_pings;
+			bool fresh = pings != seen_pings;
+			seen_pings = pings;
+			if (fresh && brain_on) tele_now = true;   // each reading to the remote at once
+			if (brain_on && !goal_ended && brain_dir) {
+				if (!goal_counting && cur_dir == brain_dir) {
+					goal_counting = true;
+					goal_el = el;
+					goal_er = er;
+				}
+				double done = goal_counting ? ((el - goal_el) + (er - goal_er)) / 2.0 : 0;
+				int mm = sample_mm;
+				unsigned ping_t = sample_t;
+				int why = 0;
+				if (brain_limit > 0 && goal_counting && done + edge_rate * brain_coast_ms / 1000.0 >= brain_limit)
+					why = 1;
+				else if (brain_stop_cm > 0 && brain_dir == 1 && fresh && mm >= 0 && mm < 5000 &&
+				         fabs(cam_pan - 90) < 2 && (int)(ping_t - head_still_since) >= BRAIN_SETTLE_MS &&
+				         mm / 10.0 < brain_stop_cm) {
+					why = 2;
+					cout << "Something " << mm / 10 << " cm ahead: stopped" << endl;
+				}
+				if (why) {
+					goal_ended = true;
+					done_goal = brain_goal;
+					done_why = why;
+					tele_now = true;
+				}
+			}
+		}
+		if (brain_on) {
+			target_dir = goal_ended ? 0 : brain_dir;
+			target_speed = brain_speed;
+			target_pan = brain_pan;
+			target_tilt = 90;   // the sensor looks level
+			pi.wheel_balance = brain_balance;   // its steering and the encoders' trim
+		} else {
+			target_dir = remote_dir;
+			target_speed = remote_speed;
+			target_pan = remote_pan;
+			target_tilt = remote_tilt;
+			pi.wheel_balance = remote_balance;
 		}
 
 		// watchdog
@@ -570,7 +748,10 @@ int main(int argc, char** argv)
 
 		// camera: glide toward the target every loop (exponential smoothing, speed capped), so it
 		// pans fluidly although the remote's angles arrive every 20-50 ms, sometimes late
-		double cam_step = CAMERA_DEG_PER_S * dt, follow = 1 - exp(-dt / CAMERA_SMOOTH_S);
+		// (obstacle avoidance: straight there at BRAIN_HEAD_DEG_PER_S, so a scan is quick and the
+		// remote knows when the head has arrived; snap, for the remote's Follow Mickey: nearly straight)
+		double cam_step = (brain_on ? BRAIN_HEAD_DEG_PER_S : remote_snap ? CAMERA_SNAP_DEG_PER_S : CAMERA_DEG_PER_S) * dt;
+		double follow = brain_on ? 1 : 1 - exp(-dt / (remote_snap ? CAMERA_SNAP_S : CAMERA_SMOOTH_S));
 		double dp = (target_pan - cam_pan) * follow, dtl = (target_tilt - cam_tilt) * follow;
 		cam_pan  += dp  > cam_step ? cam_step : dp  < -cam_step ? -cam_step : dp;
 		cam_tilt += dtl > cam_step ? cam_step : dtl < -cam_step ? -cam_step : dtl;
@@ -581,6 +762,13 @@ int main(int argc, char** argv)
 			pan = (int)(cam_pan + 0.5);
 			tilt = (int)(cam_tilt + 0.5);
 			pi.look((int)pan, (int)tilt);   // ~17 ms through servo.py
+		}
+
+		// still: the head not moved, ROBU not turned or backed up (since when)
+		if (fabs(cam_pan - still_pan) > 0.05 || fabs(cam_tilt - still_tilt) > 0.05) {
+			still_pan = cam_pan;
+			still_tilt = cam_tilt;
+			head_still_since = now;
 		}
 
 		// ramping
@@ -658,18 +846,23 @@ int main(int argc, char** argv)
 				cmd_rx = 0;
 			}
 		}
-		if (have_remote && now - last_telemetry >= (unsigned)TELEMETRY_MS) {
+		if (have_remote && (tele_now || now - last_telemetry >= (unsigned)(brain_on ? BRAIN_TELEMETRY_MS : TELEMETRY_MS))) {
 			last_telemetry = now;
+			tele_now = false;
 			int mm = distance_mm;
 			double distance = mm < 0 ? -1 : mm / 10.0;
 			int l, r;
 			pi.wheel_pwm((int)cur_pwm, l, r);
-			char msg[160];
+			char msg[220];
 			int cam_state = camera_on ? 1 : want_camera ? 2 : 0;
-			int len = snprintf(msg, sizeof(msg), "ROBU3T %d %d %d %.0f %d %.1f %.1f %u %ld %ld %d", cur_dir,
+			int smm = sample_mm;
+			int len = snprintf(msg, sizeof(msg), "ROBU3T %d %d %d %.0f %d %.1f %.1f %u %ld %ld %d %d %.0f %.0f %u %u %u %.1f %u %d %d",
+			                   cur_dir,
 			                   l, r, distance, cam_state, wheel_speed_now(LEFT_ENCODER_PIN),
 			                   wheel_speed_now(RIGHT_ENCODER_PIN), ++tseq, encoder_edges(LEFT_ENCODER_PIN),
-			                   encoder_edges(RIGHT_ENCODER_PIN), (stalled[0] ? 1 : 0) | (stalled[1] ? 2 : 0));
+			                   encoder_edges(RIGHT_ENCODER_PIN), (stalled[0] ? 1 : 0) | (stalled[1] ? 2 : 0),
+			                   brain_on ? 1 : 0, cam_pan, cam_tilt, std::min(now - head_still_since, 60000u), now,
+			                   (unsigned)sonar_pings, smm < 0 ? -1.0 : smm / 10.0, (unsigned)sample_t, done_goal, done_why);
 			sendto(sock, msg, len, 0, (struct sockaddr*)&peer, sizeof(peer));
 		}
 	}

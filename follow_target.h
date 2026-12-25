@@ -1,0 +1,598 @@
+// follow_target.h: "Follow Mickey" for rc_remote3. Keeps the Mickey Mouse doll (YOLOX finds it
+// as a COCO "teddy bear") in the middle of the video by turning ROBU's camera servos. Only the
+// camera moves: ROBU itself never drives for it.
+//
+// How it anticipates the doll:
+//  * The video is late: a frame shows the head where ROBU reported it about 140 ms before the frame
+//    reaches the Mac (measured on ride 20261225_150750: background shift between frames against the
+//    reported head angles; 100-180 ms fit), plus the detection. So each sighting is read against
+//    where the head pointed when its frame was taken (ROBU's telemetry, every 20 ms, kept here):
+//    the doll's direction = that head angle + its offset in the frame.
+//  * Its distance comes from its size: 6 in wide, 10 in tall (the box's height only when the frame
+//    does not cut it off).
+//  * Sightings go into a buffer (the last 2 s) and into Kalman filters, one per pan, tilt and
+//    distance: each keeps a position and a speed, a constant-velocity model whose acceleration
+//    noise for the angles grows as the doll comes closer (the same hand movement turns a near doll
+//    through more degrees).
+//  * Every frame the head is sent where the filters say the doll will be by the time the head gets
+//    there; the next frame's boxes are matched to where the doll should appear in it (other teddy
+//    bears are left alone); a doll lost for a moment (out of the frame's edge, behind a hand) is
+//    followed along its predicted path, slowing, for COAST_MS.
+//  * ROBU is asked for a quick head (ROBU3's snap) while following: RCBot3 then moves nearly straight
+//    to each angle instead of gliding.
+//  * No doll in view (not seen yet, or lost): the camera searches by itself, hopping between
+//    directions across the room (SEARCH_PANS x SEARCH_TILTS), starting where the doll was last seen.
+//    Moving the camera by hand pauses the search for a while.
+// Without head telemetry (an older RCBot3) it steps toward the doll and waits for the video instead.
+//
+// Tuned in simulation (RCBot3's 10 ms loop and glide, 20 ms telemetry, 28 frames a second, box
+// jitter, the doll at 60 cm) for video delays of 100-180 ms: with snap a sudden 15 degree move is
+// followed in 260-290 ms with at most 2 degrees overshoot, a sweep of +-30 degrees in 3 s with 5-6
+// degrees lag on average.
+//
+// Servo degrees are camera degrees: an 18 degree pan moved ROBU's picture 225 px, about the
+// focal length (692 px at 640 wide) says.
+#ifndef FOLLOW_TARGET_H
+#define FOLLOW_TARGET_H
+
+#include "yolox_detector.h"
+#include <opencv2/imgproc.hpp>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <deque>
+#include <string>
+#include <vector>
+
+// constant-velocity Kalman filter of one coordinate (an angle, or a distance) and its speed
+struct Kalman1D {
+    double x = 0, v = 0;               // position, speed (per second)
+    double P[2][2] = {{0, 0}, {0, 0}};
+    void reset(double z, double r, double v_var) {
+        x = z; v = 0;
+        P[0][0] = r; P[0][1] = P[1][0] = 0; P[1][1] = v_var;
+    }
+    // dt s ahead; q: acceleration noise (variance, units^2/s^4)
+    void predict(double dt, double q) {
+        x += v * dt;
+        double p00 = P[0][0] + dt * (P[0][1] + P[1][0]) + dt * dt * P[1][1];
+        double p01 = P[0][1] + dt * P[1][1], p10 = P[1][0] + dt * P[1][1], p11 = P[1][1];
+        double dt2 = dt * dt;
+        P[0][0] = p00 + q * dt2 * dt2 / 4;
+        P[0][1] = p01 + q * dt2 * dt / 2;
+        P[1][0] = p10 + q * dt2 * dt / 2;
+        P[1][1] = p11 + q * dt2;
+    }
+    // a measurement z with variance r; boost: a jump this many standard deviations off makes the
+    // filter doubt its position and speed (times boost) first, so it follows a sudden move at once
+    void update(double z, double r, double jump_sd = 0, double boost = 1) {
+        if (jump_sd > 0 && (z - x) * (z - x) > jump_sd * jump_sd * (P[0][0] + r)) {
+            P[0][0] *= boost; P[0][1] *= boost; P[1][0] *= boost; P[1][1] *= boost;
+        }
+        double s = P[0][0] + r, k0 = P[0][0] / s, k1 = P[1][0] / s, y = z - x;
+        x += k0 * y;
+        v += k1 * y;
+        double p00 = P[0][0], p01 = P[0][1];
+        P[0][0] -= k0 * p00; P[0][1] -= k0 * p01;
+        P[1][0] -= k1 * p00; P[1][1] -= k1 * p01;
+    }
+};
+
+struct FollowTarget {
+    static constexpr int COCO_CLASS = 77;           // teddy bear: how YOLOX sees the doll
+    static constexpr float MIN_SCORE = 0.35f;       // a new doll: a box at least this sure; one where the
+    static constexpr float TRACK_SCORE = 0.2f;      // doll should be: this (the detector's own floor applies)
+    static constexpr double DOLL_W_CM = 15.2, DOLL_H_CM = 25.4;   // 6 x 10 in
+    static constexpr unsigned VIDEO_DELAY_MS = 160; // a detection shows the head as reported this long before
+    static constexpr unsigned AIM_AHEAD_MS = 40;    // aim where the doll will be this long from now (the head's move)
+    static constexpr double DEADBAND_DEG = 1.0;     // the head this close to the aim: stay still
+    static constexpr double GAIN = 0.6;             // share of the way sent each frame
+    static constexpr double MAX_STEP_DEG = 25;      // one frame's move at most (a wrong box cannot fling the head)
+    static constexpr double MAX_LEAD_DEG = 15;      // how far ahead of the filtered direction it may aim
+    static constexpr unsigned COAST_MS = 600;       // unseen: follow the predicted path this long, slowing
+    static constexpr double COAST_SLOW_S = 0.3;     // ... its speed falling with this time constant
+    static constexpr unsigned LOST_MS = 1500;       // unseen this long: lost (the head holds still)
+    // safeguards (ride 20261225_173551: the head ran to pan 0 / tilt 0 and 129, a servo stalled
+    // against its stop and the Pi browned out):
+    // the head stays this far inside the servos' travel, so a doll out of reach makes it hold
+    // still instead of pressing a servo against its end stop
+    static constexpr double PAN_SAFE_MIN = 10, PAN_SAFE_MAX = 170, TILT_SAFE_MIN = 10;
+    // unseen: the head follows the doll's predicted path at most this far from its last sighting
+    static constexpr double COAST_MAX_DEG = 20;
+    // a stuck camera: ROBU reports the angles it sent, not where the servos are, so the video
+    // tells: over STALL_WINDOW_MS the background must shift by at least STALL_SHARE of what the
+    // head was told to turn (when that is STALL_MIN_DEG or more), else the camera is not turning
+    // (no servo power, a servo stalled): the follower stops, says so, and tries again later
+    static constexpr unsigned STALL_WINDOW_MS = 700, STALL_HOLD_MS = 2000;
+    static constexpr double STALL_MIN_DEG = 8, STALL_SHARE = 0.3;
+    static constexpr double SHIFT_MIN_RESPONSE = 0.15;   // a frame pair's match this weak (blur): not counted
+    static constexpr double SHIFT_MIN_TEXTURE = 18;      // a picture this plain (a bare ceiling, grey levels' spread): not counted
+    static constexpr int STALL_CONFIRM = 2;              // stuck this many checks running: stop
+    static constexpr unsigned BUFFER_MS = 2000;     // sightings kept
+    // Kalman noise: a hand moves the doll with about this acceleration; the box's centre wanders
+    // about this much; its distance from the size is good to about this share
+    static constexpr double HAND_ACCEL_CM_S2 = 150, ANGLE_SD_DEG = 0.5, DIST_SD_SHARE = 0.1;
+    // the video's delay is known to about this much: while the head moves, a sighting's direction is
+    // that much less sure (the head's speed times it), so a quick head move does not look like the
+    // doll moving
+    static constexpr double DELAY_SD_S = 0.04;
+    // the detector's box wanders with its size: a close doll's box (13 in away it fills the frame)
+    // jumps tens of pixels between frames although the doll is still, so a sighting is only as sure
+    // as this share of its box; where the frame cuts the box, its middle is not the doll's middle and
+    // that side is much less sure (ride 20261225_154810: the old fixed 0.5 degree made the head swing)
+    static constexpr double BOX_SD_SHARE = 0.10, CUT_BOX_SD_SHARE = 0.25;
+    // a doll this share of its own width off the middle is centred enough (a close one fills the view)
+    static constexpr double DEADBAND_SHARE = 0.15;
+    // the second, magnified look (see zoom()): for a doll narrower than this; the crop this many
+    // times its width, within these shares of the frame; no doll: 3 x 3 overlapping tiles this big
+    // (2x: the Mickey model misses a doll held up 3-4 m away, ~40 px, on the whole frame)
+    static constexpr double ZOOM_BELOW_PX = 110, ZOOM_SPAN = 5;
+    static constexpr double ZOOM_MIN_SHARE = 0.4, ZOOM_MAX_SHARE = 0.6, ZOOM_TILE_SHARE = 0.5;
+    // a sighting further from the prediction than this many standard deviations: the doll was moved
+    // suddenly; the filter's doubt grows so that it snaps to it instead of easing over
+    static constexpr double MANEUVER_SD = 3, MANEUVER_BOOST = 1;   // 1: off (in simulation any boost made the head run away when the delay was off)
+    static constexpr double GATE_PX = 120;          // a box this far from where the doll should be is another one...
+    static constexpr float JUMP_SCORE = 0.6f;       // ... unless this sure, or seen there twice running (the doll
+    static constexpr double CONFIRM_PX = 60;        //     was moved suddenly, or came back): the filters restart there
+    // no doll (never seen, or lost after COAST_MS): the camera searches by itself, hopping (quick, with
+    // snap) between these directions and holding each long enough for the late video to show it
+    // there and the detector to look (a sweep would blur the frames). Pan steps are about 70% of the
+    // view (49.6 degrees across), so the views overlap; tilt rows: a doll held up, level, on the
+    // floor. It starts where the doll was last seen and always goes on to the nearest unvisited one.
+    static constexpr double SEARCH_PANS[5] = {20, 55, 90, 125, 160};
+    static constexpr double SEARCH_TILTS[3] = {65, 90, 112};
+    static constexpr unsigned SEARCH_DWELL_MS = 800;   // the late video, then ~16 frames: each of the 9 tiles magnified ~2 times
+    static constexpr unsigned MANUAL_PAUSE_MS = 3000;   // the camera moved by hand: no search this long
+    // fallback, without head telemetry: step most of the way, then wait for frames taken after it
+    static constexpr double STEP_GAIN = 0.8, STEP_DEADBAND_DEG = 2.5;
+    static constexpr unsigned STEP_SETTLE_MS = 400;
+
+    struct Sighting {
+        unsigned t;              // when its frame was taken (this computer's clock, ms)
+        double pan, tilt;        // the doll's direction (servo degrees)
+        double dist;             // its distance from its size (cm), -1 unknown
+        cv::Rect box;            // in its frame's pixels
+        float score;
+    };
+
+    bool on = false;
+
+    void toggle(unsigned now) {
+        on = !on;
+        alive_ = step_alive_ = searching_ = false;
+        stalled_until_ = now;
+        checked_at_ = 0;
+        shifts_.clear();
+        prev_grey_.release();
+        sightings_.clear();
+        moved_at_ = now - STEP_SETTLE_MS;   // free to move at once
+        manual_at_ = now - MANUAL_PAUSE_MS; // and to search at once
+    }
+
+    // true while following: ROBU moves the head quickly (ROBU3's snap)
+    bool snap() const { return on; }
+
+    // the camera was moved by hand (stick, keys): the search waits, so as not to fight it
+    void manual(unsigned now) { manual_at_ = now; searching_ = false; }
+
+    // ROBU's telemetry: where its head is now (degrees; -1 unknown)
+    void head(unsigned now, int pan, int tilt) {
+        if (pan < 0 || tilt < 0) return;
+        hist_.push_back({now, (double)pan, (double)tilt});
+        while (!hist_.empty() && now - hist_.front().t > BUFFER_MS) hist_.pop_front();
+    }
+
+    // one new frame's detections (frame pixels). Turns pan / tilt toward the doll;
+    // pan: larger = ROBU's left, tilt: larger = down. focal640: focal length in pixels at 640
+    // wide. Returns true if it moved the head.
+    bool update(const std::vector<Detection>& found, int frame_w, int frame_h, double focal640,
+                unsigned now, double& pan, double& tilt, double tilt_max) {
+        if (!on || frame_w <= 0 || frame_h <= 0) return false;
+        f_ = focal640 * frame_w / 640.0;
+        if (stalled(now)) return false;   // the camera is not turning: wait, then try again
+        double f = focal640 * frame_w / 640.0;
+        unsigned tc = now - VIDEO_DELAY_MS;   // when this frame was taken
+        double hp, ht;
+        if (!head_at(tc, now, hp, ht)) return step_update(found, frame_w, frame_h, f, now, pan, tilt, tilt_max);
+
+        // the filters to this frame's time; a doll unseen for a while slows down meanwhile
+        bool fresh = alive_ && now - seen_at_ < LOST_MS;
+        if (alive_ && later(tc, t_)) {
+            double dt = (tc - t_) / 1000.0, qa = angle_q();
+            fp_.predict(dt, qa);
+            ft_.predict(dt, qa);
+            fd_.predict(dt, HAND_ACCEL_CM_S2 * HAND_ACCEL_CM_S2);
+            if (now - seen_at_ > 2 * VIDEO_FRAME_MS) {
+                double slow = std::exp(-dt / COAST_SLOW_S);
+                fp_.v *= slow; ft_.v *= slow; fd_.v *= slow;
+            }
+            t_ = tc;
+        }
+
+        // the doll in this frame: the teddy bear nearest where it should appear, else the surest
+        const Detection* best = nullptr;
+        double best_key = 0, xp = 0, yp = 0, gate = 0;
+        if (fresh) {
+            xp = frame_w / 2.0 + f * std::tan((hp - fp_.x) * M_PI / 180);
+            yp = frame_h / 2.0 + f * std::tan((ft_.x - ht) * M_PI / 180);
+            gate = GATE_PX + 3 * std::sqrt(std::max(fp_.P[0][0], ft_.P[0][0])) * f * M_PI / 180;
+        }
+        const Detection* far = nullptr;   // the surest teddy bear outside the gate
+        for (const Detection& d : found) {
+            if (d.coco != COCO_CLASS || d.score < TRACK_SCORE) continue;
+            double cx = d.box.x + d.box.width / 2.0, cy = d.box.y + d.box.height / 2.0;
+            double miss = std::hypot(cx - xp, cy - yp);
+            if (!fresh && d.score < MIN_SCORE) continue;
+            if (fresh && miss > gate) {
+                if (d.score < MIN_SCORE) continue;
+                if (!far || d.score > far->score) far = &d;
+                continue;
+            }
+            double key = fresh ? -miss : d.score;
+            if (!best || key > best_key) { best = &d; best_key = key; }
+        }
+        bool jumped = false;
+        if (!best && far) {   // nothing where expected: the doll moved suddenly, or this is another one
+            double cx = far->box.x + far->box.width / 2.0, cy = far->box.y + far->box.height / 2.0;
+            bool twice = pending_at_ && now - pending_at_ < 3 * VIDEO_FRAME_MS &&
+                         std::hypot(cx - pending_x_, cy - pending_y_) < CONFIRM_PX;
+            if (far->score >= JUMP_SCORE || twice) { best = far; jumped = true; pending_at_ = 0; }
+            else { pending_x_ = cx; pending_y_ = cy; pending_at_ = now; }
+        }
+
+        if (best) {
+            double cx = best->box.x + best->box.width / 2.0, cy = best->box.y + best->box.height / 2.0;
+            double ap = hp - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI;   // right of middle: smaller pan
+            double at = ht + std::atan((cy - frame_h / 2.0) / f) * 180 / M_PI;   // below middle: larger tilt
+            double dist = size_distance(best->box, frame_w, frame_h, f);
+            double rp = box_r(best->box.x, best->box.width, frame_w, f),
+                   rt = box_r(best->box.y, best->box.height, frame_h, f), ra = rp;
+            double hp0, ht0, hp1, ht1;
+            if (head_at(tc - 20, now, hp0, ht0) && head_at(tc + 20, now, hp1, ht1)) {   // the head's speed then
+                rp += sq((hp1 - hp0) / 0.04 * DELAY_SD_S);
+                rt += sq((ht1 - ht0) / 0.04 * DELAY_SD_S);
+            }
+            if (!fresh || jumped) {   // (again) from here
+                fp_.reset(ap, ra, 400);
+                ft_.reset(at, rt, 400);
+                fd_.reset(dist > 0 ? dist : 80, dist > 0 ? sq(DIST_SD_SHARE * dist) : sq(40), 400);
+                t_ = tc;
+                alive_ = true;
+            } else {
+                fp_.update(ap, rp, MANEUVER_SD, MANEUVER_BOOST);
+                ft_.update(at, rt, MANEUVER_SD, MANEUVER_BOOST);
+                if (dist > 0) fd_.update(dist, sq(DIST_SD_SHARE * dist));
+            }
+            seen_at_ = now;
+            sightings_.push_back({tc, ap, at, dist, best->box, best->score});
+            while (!sightings_.empty() && tc - sightings_.front().t > BUFFER_MS) sightings_.pop_front();
+        } else if (!alive_ || now - seen_at_ > COAST_MS) {
+            return search(now, pan, tilt, tilt_max);   // no doll: look for it
+        }
+        searching_ = false;
+
+        // aim where the filters say the doll will be when the head gets there (seen or not)
+        double ahead = (now + AIM_AHEAD_MS - t_) / 1000.0;
+        auto lead = [&](double v) { return std::max(-MAX_LEAD_DEG, std::min(MAX_LEAD_DEG, v * ahead)); };
+        double aim_p = fp_.x + lead(fp_.v), aim_t = ft_.x + lead(ft_.v);
+        if (!best && !sightings_.empty()) {   // unseen: not too far along the predicted path
+            const Sighting& last = sightings_.back();
+            aim_p = std::max(last.pan - COAST_MAX_DEG, std::min(last.pan + COAST_MAX_DEG, aim_p));
+            aim_t = std::max(last.tilt - COAST_MAX_DEG, std::min(last.tilt + COAST_MAX_DEG, aim_t));
+        }
+        double ep = aim_p - pan, et = aim_t - tilt;
+        double band = DEADBAND_DEG;
+        if (fd_.x > 5) band = std::max(band, DEADBAND_SHARE * 2 * std::atan(DOLL_W_CM / 2 / fd_.x) * 180 / M_PI);
+        if (std::fabs(ep) < band) ep = 0;
+        if (std::fabs(et) < band) et = 0;
+        if (ep == 0 && et == 0) return false;
+        return move(pan + clamp_step(GAIN * ep), tilt + clamp_step(GAIN * et), now, pan, tilt, tilt_max);
+    }
+
+    // each shown frame (taken about VIDEO_DELAY_MS ago), for the stuck-camera check: how far the
+    // background moved since the last one (phase correlation on a small grey copy, the doll's box
+    // blanked out, since a followed doll stays put while the room moves)
+    void frame(const cv::Mat& bgr, unsigned now) {
+        if (!on || bgr.empty() || f_ <= 0) return;
+        const int W = 160, H = W * bgr.rows / bgr.cols;
+        double k = (double)W / bgr.cols;
+        cv::Mat small, grey;
+        cv::resize(bgr, small, cv::Size(W, H), 0, 0, cv::INTER_AREA);
+        cv::cvtColor(small, grey, cv::COLOR_BGR2GRAY);
+        grey.convertTo(grey, CV_32F);
+        if (!sightings_.empty() && now - seen_at_ < 500) {
+            const cv::Rect& b = sightings_.back().box;
+            cv::Rect r((int)(b.x * k), (int)(b.y * k), (int)(b.width * k) + 1, (int)(b.height * k) + 1);
+            r &= cv::Rect(0, 0, W, H);
+            if (r.area() > 0 && r.area() < W * H / 2) grey(r).setTo(cv::mean(grey)[0]);
+        }
+        unsigned tc = now - VIDEO_DELAY_MS;
+        if (!prev_grey_.empty() && prev_grey_.size() == grey.size() && later(tc, prev_t_)) {
+            if (hann_.size() != grey.size()) cv::createHanningWindow(hann_, grey.size(), CV_32F);
+            double response = 0;
+            cv::Point2d d = cv::phaseCorrelate(prev_grey_, grey, hann_, &response);
+            cv::Scalar mean, spread;
+            cv::meanStdDev(grey, mean, spread);
+            double px_deg = 180 / M_PI / (f_ * k);   // small-image pixels -> degrees
+            // the room moving right in the picture: the head turned left (larger pan); up: down (larger tilt)
+            shifts_.push_back({prev_t_, tc, d.x * px_deg, -d.y * px_deg,
+                               response >= SHIFT_MIN_RESPONSE && spread[0] >= SHIFT_MIN_TEXTURE});
+            while (!shifts_.empty() && tc - shifts_.front().t1 > 2 * STALL_WINDOW_MS) shifts_.pop_front();
+            check_stall(now, tc);
+        }
+        prev_grey_ = grey;
+        prev_t_ = tc;
+    }
+
+    // where the detector should take a second, magnified look in the next frame (frame pixels;
+    // false: none). A far doll (under ZOOM_BELOW_PX wide) is too small once the whole frame is
+    // shrunk to the model's 416 pixels: while it is followed, the crop is around where it should
+    // be; while no doll is seen, the crop goes round 3 x 3 overlapping half-frame tiles, one per frame, so
+    // each spot gets a magnified look too.
+    bool zoom(unsigned now, int frame_w, int frame_h, double focal640, cv::Rect& roi) {
+        if (!on || frame_w <= 0 || frame_h <= 0) return false;
+        double f = focal640 * frame_w / 640.0, hp, ht;
+        unsigned tc = now - VIDEO_DELAY_MS;
+        int zw, zh;
+        if (alive_ && now - seen_at_ < COAST_MS && head_at(tc, now, hp, ht)) {
+            double w = fd_.x > 5 ? f * DOLL_W_CM / fd_.x : 0;
+            if (w <= 0 || w >= ZOOM_BELOW_PX) return false;   // near enough: the whole frame does
+            double dt = later(tc, t_) ? (tc - t_) / 1000.0 : 0;
+            double cx = frame_w / 2.0 + f * std::tan((hp - fp_.x - fp_.v * dt) * M_PI / 180);
+            double cy = frame_h / 2.0 + f * std::tan((ft_.x + ft_.v * dt - ht) * M_PI / 180);
+            zw = (int)std::max(ZOOM_MIN_SHARE * frame_w, std::min(ZOOM_MAX_SHARE * frame_w, ZOOM_SPAN * w));
+            zh = zw * frame_h / frame_w;
+            roi = cv::Rect((int)(cx - zw / 2.0), (int)(cy - zh / 2.0), zw, zh);
+        } else {
+            zw = (int)(ZOOM_TILE_SHARE * frame_w); zh = (int)(ZOOM_TILE_SHARE * frame_h);
+            int i = zoom_i_++ % 9;
+            roi = cv::Rect(i % 3 * (frame_w - zw) / 2, i / 3 * (frame_h - zh) / 2, zw, zh);
+        }
+        roi.x = std::max(0, std::min(frame_w - zw, roi.x));   // slid inside the frame, size kept
+        roi.y = std::max(0, std::min(frame_h - zh, roi.y));
+        return true;
+    }
+
+    // for drawing over the shown frame (taken about VIDEO_DELAY_MS ago): where the doll should be
+    // in it, and the path of the last sightings as seen from the head's angle then (frame pixels)
+    bool overlay(unsigned now, int frame_w, int frame_h, double focal640, cv::Point2d& expected,
+                 std::vector<cv::Point2d>& path) const {
+        path.clear();
+        double hp, ht;
+        if (!on || !alive_ || now - seen_at_ > LOST_MS || frame_w <= 0) return false;
+        unsigned tc = now - VIDEO_DELAY_MS;
+        if (!head_at(tc, now, hp, ht)) return false;
+        double f = focal640 * frame_w / 640.0, dt = later(tc, t_) ? (tc - t_) / 1000.0 : 0;
+        auto px = [&](double p, double t) {
+            return cv::Point2d(frame_w / 2.0 + f * std::tan((hp - p) * M_PI / 180),
+                               frame_h / 2.0 + f * std::tan((t - ht) * M_PI / 180));
+        };
+        for (const Sighting& s : sightings_) path.push_back(px(s.pan, s.tilt));
+        expected = px(fp_.x + fp_.v * dt, ft_.x + ft_.v * dt);
+        return true;
+    }
+
+    // the line over the video
+    std::string status(unsigned now, bool camera, bool avoiding) const {
+        if (!on) return "";
+        if (avoiding) return "follow Mickey: paused (obstacle avoidance)";
+        if (later(stalled_until_, now)) {
+            char s[96];
+            snprintf(s, sizeof(s), "follow Mickey: camera not turning (servo power?), again in %.0f s",
+                     (stalled_until_ - now) / 1000.0 + 0.5);
+            return s;
+        }
+        if (!camera) return "follow Mickey: camera off";
+        if ((!alive_ || now - seen_at_ > LOST_MS) && step_alive_ && now - step_seen_at_ < LOST_MS)
+            return "follow Mickey: following (no head telemetry: in steps)";
+        if (searching_ && now - manual_at_ >= MANUAL_PAUSE_MS) {
+            char s[96];
+            snprintf(s, sizeof(s), "follow Mickey: searching (%zu of %zu)", search_i_, search_.size());
+            return s;
+        }
+        if (!alive_ || now - seen_at_ > LOST_MS) return "follow Mickey: looking for the doll";
+        char s[96];
+        double speed = std::hypot(fp_.v, ft_.v);
+        snprintf(s, sizeof(s), "follow Mickey: %s, %.0f cm, %.0f deg/s",
+                 now - seen_at_ > 2 * VIDEO_FRAME_MS ? "expecting" : "following", fd_.x, speed);
+        return s;
+    }
+
+    const std::deque<Sighting>& sightings() const { return sightings_; }   // the last BUFFER_MS
+    double distance_cm() const { return alive_ ? fd_.x : -1; }
+    unsigned stalls() const { return stalls_; }   // times the camera was found not turning
+    // did the camera turn as commanded? +1: the video showed the last commanded turn (within 2 s),
+    // -1: it did not, or the camera is held as stuck, 0: no word (follow off, or the head has not
+    // been told to turn far enough to tell). Only frame() feeds it, so only while follow is on.
+    int camera_turning(unsigned now) const {
+        if (stalled(now)) return -1;
+        if (!on || !checked_at_ || now - checked_at_ > 2000) return 0;
+        return checked_ok_ ? 1 : -1;
+    }
+
+private:
+    static constexpr unsigned VIDEO_FRAME_MS = 36;   // 28 frames a second
+    struct HeadAt { unsigned t; double pan, tilt; };
+    std::deque<HeadAt> hist_;              // ROBU's reported head angles, the last BUFFER_MS
+    std::deque<Sighting> sightings_;
+    Kalman1D fp_, ft_, fd_;                // pan, tilt, distance
+    bool alive_ = false;                   // the filters hold a doll
+    unsigned t_ = 0;                       // the filters' time (a frame's capture time)
+    unsigned seen_at_ = 0, moved_at_ = 0;  // last sighting, last move (this computer's clock)
+    double step_x_ = 0, step_y_ = 0;       // fallback: where the doll was last seen (frame pixels)
+    bool step_alive_ = false;              // ... and since when
+    unsigned step_seen_at_ = 0;
+    double pending_x_ = 0, pending_y_ = 0; // a doll outside the gate, waiting for a second sighting
+    unsigned pending_at_ = 0;
+    bool searching_ = false;               // the search: its directions in order, the next one,
+    std::vector<std::pair<double, double>> search_;
+    size_t search_i_ = 0;
+    unsigned search_moved_at_ = 0, manual_at_ = 0;   // when it last moved; the last move by hand
+    unsigned zoom_i_ = 0;                  // the next tile for the magnified look
+    double f_ = 0;                         // focal length (frame pixels), from the last update
+    struct Shift { unsigned t0, t1; double pan, tilt; bool ok; };   // the head's turn the video shows
+    std::deque<Shift> shifts_;
+    cv::Mat prev_grey_, hann_;
+    unsigned prev_t_ = 0, stalled_until_ = 0;
+    unsigned stalls_ = 0;                  // how many times the camera was found stuck
+    int stuck_checks_ = 0;                 // stuck readings running, the first one's time
+    unsigned stuck_at_ = 0;
+    unsigned checked_at_ = 0;              // the last stall check that could tell, and its answer
+    bool checked_ok_ = false;
+
+    bool stalled(unsigned now) const { return later(stalled_until_, now); }
+
+    // over the last STALL_WINDOW_MS of frame pairs the video measured well: the head's commanded
+    // turn against the turn the background shows
+    void check_stall(unsigned now, unsigned tc) {
+        if (stalled(now)) return;   // already held as stuck
+        double ep = 0, et = 0, mp = 0, mt = 0;
+        int n = 0;
+        for (const Shift& s : shifts_) {
+            if (!s.ok || !later(s.t1, tc - STALL_WINDOW_MS)) continue;
+            double p0, t0, p1, t1;
+            if (!head_at(s.t0, now, p0, t0) || !head_at(s.t1, now, p1, t1)) continue;
+            ep += p1 - p0; et += t1 - t0; mp += s.pan; mt += s.tilt; n++;
+        }
+        double e2 = ep * ep + et * et;
+        if (n < 5 || e2 < STALL_MIN_DEG * STALL_MIN_DEG) return;
+        double share = (mp * ep + mt * et) / e2;   // the measured turn along the commanded one
+        checked_at_ = now ? now : 1;
+        checked_ok_ = share >= STALL_SHARE;
+        if (checked_ok_) { stuck_checks_ = 0; return; }
+        if (++stuck_checks_ < STALL_CONFIRM || !later(tc, stuck_at_ + STALL_WINDOW_MS / 2)) {
+            if (stuck_checks_ == 1) stuck_at_ = tc;   // the first stuck reading: confirm it a little later
+            return;
+        }
+        stuck_checks_ = 0;
+        stalled_until_ = now + STALL_HOLD_MS;
+        stalls_++;
+        alive_ = searching_ = false;   // its directions were worked out with the wrong head angles
+        sightings_.clear();
+        shifts_.clear();
+    }
+
+    static double sq(double a) { return a * a; }
+    // a after b, also across the clock's wrap and right after it starts (times are unsigned ms)
+    static bool later(unsigned a, unsigned b) { return (int)(a - b) > 0; }
+    static double clamp_step(double deg) { return std::max(-MAX_STEP_DEG, std::min(MAX_STEP_DEG, deg)); }
+
+    // the angles' acceleration noise: a hand's acceleration seen from the doll's distance
+    double angle_q() const {
+        double d = alive_ && fd_.x > 20 ? fd_.x : 80;
+        return sq(HAND_ACCEL_CM_S2 / d * 180 / M_PI);
+    }
+
+    // a sighting's variance along one side (degrees squared): the box's own wander, more where the
+    // frame cuts it (x, size, frame: that side's start, length and the frame's length, pixels)
+    static double box_r(int x, int size, int frame, double f) {
+        bool cut = x <= 2 || x + size >= frame - 2;
+        double px = (cut ? CUT_BOX_SD_SHARE : BOX_SD_SHARE) * size;
+        return sq(ANGLE_SD_DEG) + sq(px / f * 180 / M_PI);
+    }
+
+    // distance from the doll's size: its width (when the frame does not cut the box at the sides)
+    // and height (at the top or bottom), averaged; -1 when the frame cuts both
+    static double size_distance(const cv::Rect& b, int w, int h, double f) {
+        double sum = 0;
+        int n = 0;
+        if (b.x > 2 && b.x + b.width < w - 2 && b.width > 8) { sum += f * DOLL_W_CM / b.width; n++; }
+        if (b.y > 2 && b.y + b.height < h - 2 && b.height > 8) { sum += f * DOLL_H_CM / b.height; n++; }
+        return n ? sum / n : -1;
+    }
+
+    bool move(double new_pan, double new_tilt, unsigned now, double& pan, double& tilt, double tilt_max) {
+        new_pan = std::min(PAN_SAFE_MAX, std::max(PAN_SAFE_MIN, new_pan));
+        new_tilt = std::min(tilt_max, std::max(TILT_SAFE_MIN, new_tilt));
+        if (new_pan == pan && new_tilt == tilt) return false;   // at a limit
+        pan = new_pan;
+        tilt = new_tilt;
+        moved_at_ = now;
+        return true;
+    }
+
+    // no doll: hop to the next search direction once the present one has been looked at
+    bool search(unsigned now, double& pan, double& tilt, double tilt_max) {
+        if (now - manual_at_ < MANUAL_PAUSE_MS) return false;
+        if (!searching_ || search_i_ >= search_.size()) {   // (again) from here
+            double sp = pan, st = tilt;
+            if (!searching_ && alive_) { sp = fp_.x; st = ft_.x; }   // where the doll was going
+            plan_search(sp, st, tilt_max);
+            searching_ = true;
+            search_moved_at_ = now - SEARCH_DWELL_MS;
+        }
+        if (now - search_moved_at_ < SEARCH_DWELL_MS) return false;
+        auto [p, t] = search_[search_i_++];
+        search_moved_at_ = now;
+        return move(p, t, now, pan, tilt, tilt_max);
+    }
+
+    // the search's directions: first where it starts, then always the nearest unvisited one
+    void plan_search(double sp, double st, double tilt_max) {
+        std::vector<std::pair<double, double>> grid;
+        for (double t : SEARCH_TILTS)
+            for (double p : SEARCH_PANS) grid.push_back({p, std::min(tilt_max, t)});
+        search_.clear();
+        search_i_ = 0;
+        double cp = std::min(180.0, std::max(0.0, sp)), ct = std::min(tilt_max, std::max(0.0, st));
+        search_.push_back({cp, ct});
+        for (size_t i = 0; i < grid.size(); i++)   // a grid direction where it starts: looked at already
+            if (std::hypot(grid[i].first - cp, grid[i].second - ct) < 10) { grid.erase(grid.begin() + i); break; }
+        while (!grid.empty()) {
+            size_t k = 0;
+            for (size_t i = 1; i < grid.size(); i++)
+                if (std::hypot(grid[i].first - cp, grid[i].second - ct) <
+                    std::hypot(grid[k].first - cp, grid[k].second - ct)) k = i;
+            cp = grid[k].first; ct = grid[k].second;
+            search_.push_back(grid[k]);
+            grid.erase(grid.begin() + k);
+        }
+    }
+
+    // without head telemetry: step most of the way toward the surest doll, then wait for the video
+    bool step_update(const std::vector<Detection>& found, int frame_w, int frame_h, double f, unsigned now,
+                     double& pan, double& tilt, double tilt_max) {
+        const Detection* best = nullptr;
+        double best_key = 0;
+        bool near_last = step_alive_ && now - step_seen_at_ < LOST_MS;
+        for (const Detection& d : found) {
+            if (d.coco != COCO_CLASS || d.score < MIN_SCORE) continue;
+            double cx = d.box.x + d.box.width / 2.0, cy = d.box.y + d.box.height / 2.0;
+            double key = near_last ? -std::hypot(cx - step_x_, cy - step_y_) : d.score;
+            if (!best || key > best_key) { best = &d; best_key = key; }
+        }
+        if (!best) {
+            if (!step_alive_ || now - step_seen_at_ > COAST_MS) return search(now, pan, tilt, tilt_max);
+            return false;
+        }
+        searching_ = false;
+        step_x_ = best->box.x + best->box.width / 2.0;
+        step_y_ = best->box.y + best->box.height / 2.0;
+        step_alive_ = true;   // its own: the Kalman filters start afresh once telemetry comes
+        step_seen_at_ = now;
+        if (now - moved_at_ < STEP_SETTLE_MS) return false;   // this frame may predate the last step
+        double dx = std::atan((step_x_ - frame_w / 2.0) / f) * 180 / M_PI;
+        double dy = std::atan((step_y_ - frame_h / 2.0) / f) * 180 / M_PI;
+        if (std::fabs(dx) < STEP_DEADBAND_DEG) dx = 0;
+        if (std::fabs(dy) < STEP_DEADBAND_DEG) dy = 0;
+        if (dx == 0 && dy == 0) return false;
+        return move(pan - clamp_step(STEP_GAIN * dx), tilt + clamp_step(STEP_GAIN * dy), now, pan, tilt, tilt_max);
+    }
+
+    // the head's angles at time t, from the telemetry (false when it is missing or stale)
+    bool head_at(unsigned t, unsigned now, double& pan, double& tilt) const {
+        if (hist_.size() < 2 || now - hist_.back().t > 300 || later(hist_.front().t, t)) return false;
+        for (size_t i = hist_.size() - 1; i > 0; i--) {
+            const HeadAt &a = hist_[i - 1], &b = hist_[i];
+            if (!later(a.t, t)) {
+                double k = !later(b.t, t) || b.t == a.t ? 1 : double(t - a.t) / (b.t - a.t);
+                pan = a.pan + k * (b.pan - a.pan);
+                tilt = a.tilt + k * (b.tilt - a.tilt);
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+#endif
