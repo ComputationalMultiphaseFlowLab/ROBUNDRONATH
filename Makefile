@@ -7,6 +7,13 @@ else
 OPENCV_FLAGS = -I/usr/local/include/opencv4 -L/usr/local/lib -lopencv_dnn -lopencv_stitching -lopencv_superres -lopencv_videostab -lopencv_aruco -lopencv_bgsegm -lopencv_bioinspired -lopencv_ccalib -lopencv_dpm -lopencv_freetype -lopencv_fuzzy -lopencv_line_descriptor -lopencv_optflow -lopencv_reg -lopencv_saliency -lopencv_stereo -lopencv_structured_light -lopencv_phase_unwrapping -lopencv_rgbd -lopencv_surface_matching -lopencv_tracking -lopencv_datasets -lopencv_text -lopencv_face -lopencv_plot -lopencv_dnn -lopencv_xfeatures2d -lopencv_shape -lopencv_video -lopencv_ximgproc -lopencv_calib3d -lopencv_features2d -lopencv_flann -lopencv_xobjdetect -lopencv_objdetect -lopencv_ml -lopencv_xphoto -lopencv_highgui -lopencv_videoio -lopencv_imgcodecs -lopencv_photo -lopencv_imgproc -lopencv_core
 endif
 
+# shared by server.exe and rc_remote3 (defined before the rules that list it: make expands a
+# rule's prerequisites when it reads the rule)
+VIDEO_OBJS = video_receiver.o yolox_detector.o
+
+# headers of the shared robot code (GPIO pins, motors, camera servos, sensors)
+ROBOT_HEADERS = GPIOClass.h GPIOFun.h GOPIFun.h
+
 CFLAGS=-O2 -g `pkg-config --cflags opencv`
 LDFLAGS=`pkg-config --libs opencv`
 
@@ -14,19 +21,18 @@ all: GETBALL
 
 # --- Remote control ---
 # On ROBU: make RCBOT && ./RCBot2.exe [port]   (no port = keyboard; port = keys over TCP, e.g. nc)
-RCBOT: RCBot2.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o
-	g++ GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot2.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o RCBot2.exe
+RCBOT: RCBot2.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
+	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot2.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o RCBot2.exe
 
 # RCBot3 on ROBU + rc_remote3 on the controller: hold-to-drive with a watchdog and ramping
-RCBOT3: RCBot3.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o
-	g++ GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
+RCBOT3: RCBot3.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
+	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
 REMOTE: rc_remote3.cpp $(VIDEO_OBJS)
 	$(CXX) -std=c++17 -O2 -Wall rc_remote3.cpp $(VIDEO_OBJS) $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) -o rc_remote3.exe
 
 # shared by server.exe and rc_remote3: newest-frame video receiver, YOLOX detector
-VIDEO_OBJS = video_receiver.o yolox_detector.o
 video_receiver.o: video_receiver.cpp video_receiver.h config.h
 	$(CXX) -O2 -c video_receiver.cpp $(OPENCV_FLAGS)
 yolox_detector.o: yolox_detector.cpp yolox_detector.h
@@ -36,29 +42,32 @@ yolox_detector.o: yolox_detector.cpp yolox_detector.h
 BURSTCAL: burst_cal.cpp
 	g++ -O2 -Wall burst_cal.cpp -lwiringPi -lpthread -o burst_cal.exe
 
-AUTOBOT: AUTOBot2.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o
-	g++ GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ AUTOBot2.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o AUTOBot.exe
+# CRAZYBot (formerly AUTOBot): drives about on its own, steering around obstacles
+CRAZYBOT: CRAZYBot2.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
+	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ CRAZYBot2.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o CRAZYBot.exe
 
 
-GETBALL: getball5.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o vision2.o
+GETBALL: getball5.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o vision2.o $(ROBOT_HEADERS)
 	g++ GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o vision2.o -I/usr/include/python3.7/ getball5.cpp $(CFLAGS) $(LDFLAGS) -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi -lpthread -o GETBALL.exe
 
 
-GETSPEED: GetSpeed.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o
-	g++ GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ GetSpeed.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o GetSpeed.exe
+GETSPEED: GetSpeed.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
+	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ GetSpeed.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o GetSpeed.exe
 	
 #SERVOTEST: ServoTest.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o
 #	g++ GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ ServoTest.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o ServoTest.exe
 
-GPIOClassDef.o: GPIOClassDef.cpp
-	g++ -c GPIOClassDef.cpp -lwiringPi
-GPIOFunDef.o: GPIOFunDef.cpp
-	g++ -c GPIOFunDef.cpp
-GOPIFunDef.o: GOPIFunDef.cpp
-	g++ -c -I/usr/include/python3.7/ GOPIFunDef.cpp -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7
-vision1.o: vision1.cpp
+# objects are rebuilt when a header they include changes (classes changed size before
+# without a rebuild, and old objects then disagreed with new programs)
+GPIOClassDef.o: GPIOClassDef.cpp GPIOClass.h
+	g++ -O2 -c GPIOClassDef.cpp
+GPIOFunDef.o: GPIOFunDef.cpp GPIOFun.h GPIOClass.h
+	g++ -O2 -c GPIOFunDef.cpp
+GOPIFunDef.o: GOPIFunDef.cpp $(ROBOT_HEADERS)
+	g++ -O2 -c -I/usr/include/python3.7/ GOPIFunDef.cpp
+vision1.o: vision1.cpp $(ROBOT_HEADERS) vision.h
 	g++  -c vision2.cpp -I/usr/include/python3.7/ $(CFLAGS) $(LDFLAGS) -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi
-vision2.o: vision2.cpp
+vision2.o: vision2.cpp $(ROBOT_HEADERS) vision.h
 	g++  -c vision2.cpp -I/usr/include/python3.7/ $(CFLAGS) $(LDFLAGS) -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi
 
 
@@ -81,7 +90,7 @@ GrabVideo: GrabVideo.cpp
 #          window with boxes, writes object.txt; run it from this folder so it finds yolox_nano.onnx)
 server: comms_server.cpp UDPcomms_server.o TCPcomms.o PracticalSocket.o $(VIDEO_OBJS)
 	g++ PracticalSocket.o TCPcomms.o UDPcomms_server.o $(VIDEO_OBJS) comms_server.cpp -o server.exe $(OPENCV_FLAGS)
-client: Client.cpp PracticalSocket.o
+client: Client.cpp PracticalSocket.o config.h
 	g++ -pthread PracticalSocket.o Client.cpp -o client.exe $(OPENCV_FLAGS)
 
 TEST_CLIENT: Client.cpp PracticalSocket.o

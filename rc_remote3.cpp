@@ -6,24 +6,35 @@
 // released, speed, balance, camera) is sent at once, and the full state is repeated 20
 // times a second; RCBot3 stops by itself if those packets stop arriving.
 //
-//   Here:     make RC_REMOTE3 && ./rc_remote3.exe [host] [port]    (defaults 192.168.1.11 9100)
+//   Here:     make REMOTE && ./rc_remote3.exe [host] [port]        (defaults 192.168.1.11 9100)
 //
 // At start the remote asks "Connect with ROBU? (y/n)". On y it starts RCBot3.exe on ROBU
 // over ssh (root@host, passwordless, in /root/AutoBot18; built first if needed) and waits
 // until it is listening. If RCBot3 is already running it just connects. It refuses while
-// RCBot2, AUTOBot or GETBALL is running there (they would fight over the motors).
+// RCBot2, CRAZYBot or GETBALL is running there (they would fight over the motors).
+// If it cannot connect, it does not exit but asks (one key, no Enter needed):
+//   y (gamepad Y) try again,  b (gamepad B) type a new address for ROBU,  n (gamepad X) exit
 // A RCBot3 started by the remote also stops when the remote closes; one that was already
 // running keeps running when the window is closed (Esc or gamepad Back always stops it).
 //
 // Keys (same as RCBot2; the window must have focus):
 //   w a s d            drive while held (the last key pressed wins); release to stop
 //   up / down arrow    speed +/-25 (300-1024)       1-6  speed gears 380 420 460 500 700 1024
-//   left / right arrow wheel balance: left / right wheel x1.1 per press
+//   left / right arrow wheel balance: left / right wheel +5% per press (up to 20 presses)
 //   q                  reset wheel balance
+//   x                  system panel on / off (ROBU's Pi: CPU, RAM, temperature, power)
+//   h                  help: every key and gamepad binding (or click the Help button);
+//                      h, Esc or a click closes it
 //   i k j l            camera up / down / left / right while held, space (or m) centre
 //   c                  camera on / off
 //   v                  object detection on / off (while the camera is on)
-//   Esc                stop ROBU and quit RCBot3 (closing the window: see above)
+//   F1, twice within 3 s   restart ROBU: RCBot3 quits (motors stop), ROBU's Pi reboots,
+//                      and the remote waits for it and starts RCBot3 again
+//   F2, twice within 3 s   shut ROBU down: RCBot3 quits, ROBU's Pi powers off (then its
+//                      power can be switched off). Switched on again, F1 twice reconnects.
+//                      (On a Mac keyboard F1/F2 may need fn, unless F1-F12 work as F keys)
+//   Esc                stop ROBU and quit RCBot3 (closing the window: see above); with
+//                      help open, Esc only closes help
 //
 // Gamepad (Logitech F310 with its back switch on D, or any gamepad SDL2 knows). It works
 // together with the keyboard, and also while the window is in the background:
@@ -34,11 +45,35 @@
 //   left stick         camera pan and tilt, faster the further it is pushed; click it to centre
 //   D-pad up / down    set speed +/-25 (hold to repeat)
 //   D-pad left / right wheel balance, as the left / right arrows (hold to repeat)
-//   X                  reset wheel balance
+//   X                  system panel on / off, as x
+//   right stick click  reset wheel balance (and the wheel speed bars' scale), as q
 //   Y / B              yes / no to the start questions; in the window Y turns the camera
 //                      on / off and B object detection on / off
 //   Back               stop ROBU and quit RCBot3, as Esc
+//   Start, twice       restart ROBU, as F1
+//   LT + RT, held together for 1 s   shut ROBU down, as F2 twice
+//   A                  help on / off (Guide too, on gamepads that send it; the F310's Mode
+//                      button cannot be used: in D mode the gamepad keeps it to itself, to swap
+//                      the left stick and D-pad). Gamepad buttons the remote does not use are
+//                      printed in the terminal, to find out what a gamepad sends
 // A held drive key wins over the right stick.
+//
+// Wheel speeds, live (10 times a second) from ROBU's wheel encoders, in get_speed()'s
+// units; the bars' full scale grows to the fastest speed seen. With the camera on they are
+// drawn over the bottom of the video in a translucent band, with ROBU's direction, the PWM
+// of each wheel and the obstacle distance; with it off, below the controls.
+// System panel (x / gamepad X), below the controls, from RCBot3's ROBU3S and ROBU3H packets
+// once a second and what the remote measures itself:
+//   ROBU's Pi: CPU use and load, the clock the firmware really runs (it halves it on
+//     under-voltage) and core voltage, RAM, SD card space, temperature, power
+//   link: Wi-Fi signal, link speed and traffic, round-trip delay (a ping each second),
+//     packets lost each way, IP address and network name
+//   sensors: ultrasound echoes per ping, odometer (encoder edges; see EDGES_PER_TURN) and
+//     stalled wheels (powered, no encoder edges: also shown over the video), camera fps,
+//     dropped frames, brightness and motion
+// The Pi
+// has no battery gauge: power shows its firmware's under-voltage flag (battery low or
+// supply too weak) and whether the CPU is being throttled.
 //
 // Camera: at start the remote asks "Camera on? (y/n)". On y, RCBot3 starts client.exe on
 // ROBU, which streams to this computer, and the remote shows the video next to the
@@ -56,12 +91,14 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <poll.h>
+#include <termios.h>
 #include <limits.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/freetype.hpp>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -86,12 +123,26 @@ static const Uint32 REDRAW_MS = 1000;        // ... or at least this often
 static const Uint32 LINK_TIMEOUT_MS = 1000;  // no reply for this long: link shown as lost
 static const int SPEED_STEP = 25, SPEED_MIN = 300, SPEED_MAX = 1024;
 static const int GEAR_PWM[7] = {0, 380, 420, 460, 500, 700, 1024};   // as RCBot2's e then 1-6
-static const int MAX_BALANCE = 10;
+static const int MAX_BALANCE = 20;          // as WHEEL_BALANCE_MAX in GOPIFun.h on ROBU
+static const double BALANCE_STEP = 1.05;     // as WHEEL_BALANCE_STEP: +5% per press
 static const double CAMERA_DEG_PER_S = 150;  // camera speed while i/k/j/l is held
 static const char* DIR_NAME[5] = {"STOP", "FORWARD", "LEFT", "RIGHT", "BACKWARD"};
 static const int VIDEO_PORT = 2000;          // client.exe on ROBU streams here (UDP)
-static const int VIDEO_W = 640, VIDEO_H = 480;
-static const int PANEL_W = 460, PANEL_H = 300;
+static const int VIDEO_W = 640, VIDEO_H = 480;   // the video shown at least this big, and
+static const int VIDEO_MAX_H = 1080;            // as big as the screen allows, up to this tall
+static const int PANEL_W = 460, PANEL_H = 356;
+static const int WHEELS_Y = 298, WHEELS_H = 58;   // wheel speed strip at the bottom of the panel
+static const double WHEEL_SCALE_MIN = 30;       // wheel bars' full scale at least (hand turning ~20)
+static const int HUD_H = 62;                    // translucent telemetry band at the bottom of the video
+static const int STATS_H = 314;                 // system panel (x / gamepad X) below the controls
+static const Uint32 SYSTEM_STALE_MS = 3500;     // system info older than this: shown as missing
+static const Uint32 PING_MS = 1000;             // round-trip delay measured this often
+// odometer: encoder edges to distance. ASSUMED: a 20-slot encoder disc (both edges of each
+// slot counted: 40 a turn) and 65 mm wheels, the usual robot-kit parts; measure and correct
+static const double EDGES_PER_TURN = 40, WHEEL_DIAMETER_MM = 65;
+static const int HELP_BTN_W = 64, HELP_BTN_H = 22;   // Help button, bottom right of the controls
+static const int HELP_BTN_X = PANEL_W - HELP_BTN_W - 30, HELP_BTN_Y = 273;
+static const Uint32 SHUTDOWN_HOLD_MS = 1000;    // gamepad LT + RT held this long: shut ROBU down
 static const char* ROBU_USER = "root";
 static const char* ROBU_DIR = "/root/AutoBot18";
 // gamepad
@@ -101,6 +152,10 @@ static const double DRIVE_SWITCH = 1.3;      // a stick on a diagonal keeps its 
                                              // other axis is this much larger (no flicker)
 static const double CAMERA_EXPO = 2.0;       // camera speed ~ push^2
 static const Uint32 DPAD_REPEAT_DELAY_MS = 400, DPAD_REPEAT_MS = 100;
+// restart
+static const Uint32 RESTART_CONFIRM_MS = 3000;   // the second press must come within this
+static const int RESTART_DOWN_S = 15;           // after the reboot command: ROBU is going down
+static const int RESTART_WAIT_S = 180;          // then give up if ROBU is not back after this
 
 // One gamepad, opened when it is plugged in (also when it already was at start)
 struct Gamepad {
@@ -173,6 +228,77 @@ static int ask_yes_no(const char* question, bool without_terminal, Gamepad& pad)
     }
 }
 
+// One key from the terminal (no Enter needed) or a gamepad button, after a failed
+// connection: 'y' (Y) try again, 'b' (B) new address, 'n' (X) exit; -1 on Ctrl-C.
+static int wait_choice(Gamepad& pad) {
+    struct termios old_tio, raw_tio;
+    bool tty = tcgetattr(STDIN_FILENO, &old_tio) == 0;
+    if (tty) {
+        raw_tio = old_tio;
+        raw_tio.c_lflag &= ~(ICANON | ECHO);
+        raw_tio.c_cc[VMIN] = 1;
+        raw_tio.c_cc[VTIME] = 0;
+        tcflush(STDIN_FILENO, TCIFLUSH);      // keys typed earlier do not count
+        tcsetattr(STDIN_FILENO, TCSANOW, &raw_tio);
+    }
+    int choice = 0;
+    while (!choice) {
+        SDL_Event e;
+        while (!choice && SDL_PollEvent(&e)) {
+            pad.handle(e);
+            if (e.type == SDL_QUIT) choice = -1;
+            else if (pad.pressed(e, SDL_CONTROLLER_BUTTON_Y)) choice = 'y';
+            else if (pad.pressed(e, SDL_CONTROLLER_BUTTON_B)) choice = 'b';
+            else if (pad.pressed(e, SDL_CONTROLLER_BUTTON_X)) choice = 'n';
+        }
+        struct pollfd in = {STDIN_FILENO, POLLIN, 0};
+        if (!choice && poll(&in, 1, 20) > 0) {
+            char c;
+            if (read(STDIN_FILENO, &c, 1) != 1) choice = 'n';
+            else if (c == 'y' || c == 'Y') choice = 'y';
+            else if (c == 'b' || c == 'B') choice = 'b';
+            else if (c == 'n' || c == 'N' || c == 'x' || c == 'X') choice = 'n';
+        }
+    }
+    if (tty) tcsetattr(STDIN_FILENO, TCSANOW, &old_tio);
+    return choice;
+}
+
+// After a failed connection: true to try again (host may have been changed), false to exit.
+static bool ask_after_failure(Gamepad& pad, std::string& host) {
+    if (!isatty(STDIN_FILENO)) return false;   // nobody to ask
+    for (;;) {
+        printf("\nCould not connect to ROBU at %s. What now?\n"
+               "  y  (gamepad Y)  try again\n"
+               "  b  (gamepad B)  enter a new address for ROBU\n"
+               "  n  (gamepad X)  exit\n", host.c_str());
+        fflush(stdout);
+        int c = wait_choice(pad);
+        if (c == 'y') { printf("Trying again...\n"); return true; }
+        if (c != 'b') { printf("Exiting.\n"); return false; }
+        printf("New address for ROBU (type it here, then Enter; just Enter keeps %s): ", host.c_str());
+        fflush(stdout);
+        char line[256];
+        if (!fgets(line, sizeof(line), stdin)) return false;
+        std::string addr(line);
+        addr.erase(0, addr.find_first_not_of(" \t\r\n"));
+        addr.erase(addr.find_last_not_of(" \t\r\n") + 1);
+        if (addr.empty()) continue;
+        struct addrinfo hints, *res = nullptr;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        int err = getaddrinfo(addr.c_str(), nullptr, &hints, &res);
+        if (err != 0) {
+            printf("Cannot use \"%s\": %s\n", addr.c_str(), gai_strerror(err));
+            continue;
+        }
+        freeaddrinfo(res);
+        host = addr;
+        printf("Connecting to ROBU at %s...\n", host.c_str());
+        return true;
+    }
+}
+
 // Starts RCBot3.exe on ROBU over ssh unless it is already running.
 // Returns false if it cannot run; sets started when this call started it.
 static bool start_rcbot3(const char* host, const char* port, bool& started) {
@@ -181,7 +307,7 @@ static bool start_rcbot3(const char* host, const char* port, bool& started) {
     std::string script =
         std::string("cd ") + ROBU_DIR + " || exit 1\n"
         "if pgrep -x RCBot3.exe >/dev/null; then echo RCBOT3_ALREADY; exit 0; fi\n"
-        "busy=$(pgrep -lx \"RCBot2.exe|AUTOBot.exe|GETBALL.exe\" | tr \"\\n\" \" \")\n"
+        "busy=$(pgrep -lx \"RCBot2.exe|CRAZYBot.exe|GETBALL.exe\" | tr \"\\n\" \" \")\n"
         "if [ -n \"$busy\" ]; then echo \"RCBOT3_BUSY $busy\"; exit 0; fi\n"
         "if [ ! RCBot3.exe -nt RCBot3.cpp ]; then echo \"Building RCBot3 on ROBU (about a minute)...\";"
         " make RCBOT3 >/tmp/rcbot3_build.log 2>&1 || { echo RCBOT3_BUILD_FAILED; exit 0; }; fi\n"
@@ -253,6 +379,123 @@ static int open_socket(const char* host, const char* port) {
     return fd;
 }
 
+// true if raw joystick button `raw` is bound to one of the gamepad's buttons
+static bool raw_button_mapped(SDL_GameController* gc, int raw) {
+    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++) {
+        SDL_GameControllerButtonBind bind =
+            SDL_GameControllerGetBindForButton(gc, (SDL_GameControllerButton)b);
+        if (bind.bindType == SDL_CONTROLLER_BINDTYPE_BUTTON && bind.value.button == raw) return true;
+    }
+    for (int a = 0; a < SDL_CONTROLLER_AXIS_MAX; a++) {   // digital triggers are buttons bound to axes
+        SDL_GameControllerButtonBind bind =
+            SDL_GameControllerGetBindForAxis(gc, (SDL_GameControllerAxis)a);
+        if (bind.bindType == SDL_CONTROLLER_BINDTYPE_BUTTON && bind.value.button == raw) return true;
+    }
+    return false;
+}
+
+// Runs a command on ROBU over ssh; true if it ran and exited with 0.
+static bool ssh_ok(const std::string& host, const std::string& command) {
+    std::string cmd = std::string("ssh -o BatchMode=yes -o ConnectTimeout=5 -o LogLevel=ERROR ") +
+                      ROBU_USER + "@" + host + " '" + command + "' 2>&1";
+    FILE* p = popen(cmd.c_str(), "r");   // popen, not system(): system() blocks Ctrl-C meanwhile
+    if (!p) return false;
+    char line[256];
+    while (fgets(line, sizeof(line), p)) {}
+    int status = pclose(p);
+    return status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// Restart ROBU (F1 / gamepad Start, pressed twice): reboot its Pi over ssh, wait until it
+// is back, start RCBot3 again. Shut ROBU down (F2 twice / gamepad LT + RT held): power its Pi off.
+// After a shutdown, a restart skips the reboot: it waits for ROBU to be switched on again.
+// On its own thread, so the window keeps responding. It is never freed: one still running
+// when the remote quits is simply abandoned.
+struct Restart {
+    enum { IDLE, REBOOTING, DOWN, WAITING, STARTING, DONE, FAILED, POWERING_OFF, OFF };
+    enum Action { REBOOT, POWER_OFF, RECONNECT };
+    std::atomic<int> state{IDLE};
+    std::atomic<bool> started_rcbot3{false};
+    std::string host, port;
+    Action action = REBOOT;
+    static const char* text(int s) {
+        switch (s) {
+        case REBOOTING:    return "rebooting";
+        case DOWN:         return "going down";
+        case WAITING:      return "waiting for it to come back";
+        case STARTING:     return "starting RCBot3";
+        case DONE:         return "back";
+        case FAILED:       return "failed (see terminal)";
+        case POWERING_OFF: return "shutting down";
+        case OFF:          return "shut down";
+        }
+        return "";
+    }
+    bool busy() const {
+        int s = state;
+        return s != IDLE && s != DONE && s != FAILED && s != OFF;
+    }
+    void begin(const char* h, const char* p, Action a) {
+        host = h;
+        port = p;
+        action = a;
+        started_rcbot3 = false;
+        state = a == POWER_OFF ? POWERING_OFF : a == REBOOT ? REBOOTING : WAITING;
+        std::thread([this] { run(); }).detach();
+    }
+    void run() {
+        if (action == POWER_OFF) {
+            printf("Shutting ROBU down...\n");
+            fflush(stdout);
+            if (!ssh_ok(host, "sync; (sleep 1; poweroff) >/dev/null 2>&1 &")) {
+                printf("Cannot reach ROBU over ssh to shut it down.\n");
+                fflush(stdout);
+                state = FAILED;
+                return;
+            }
+            // the Pi is off when it stops answering ping-less ssh; give it time to halt
+            std::this_thread::sleep_for(std::chrono::seconds(RESTART_DOWN_S));
+            printf("ROBU is shut down: wait until its green light stops blinking, then switch\n"
+                   "off its power. To drive again: switch it on and press F1 (or Start) twice.\n");
+            fflush(stdout);
+            state = OFF;
+            return;
+        }
+        if (action == REBOOT) {
+            printf("Restarting ROBU: rebooting its Pi...\n");
+            fflush(stdout);
+            if (!ssh_ok(host, "sync; (sleep 1; reboot) >/dev/null 2>&1 &")) {
+                printf("Cannot reach ROBU over ssh to restart it.\n");
+                fflush(stdout);
+                state = FAILED;
+                return;
+            }
+            state = DOWN;
+            std::this_thread::sleep_for(std::chrono::seconds(RESTART_DOWN_S));
+        }
+        state = WAITING;
+        printf("Waiting for ROBU to come back...\n");
+        fflush(stdout);
+        auto t0 = std::chrono::steady_clock::now();
+        bool up = false;
+        while (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(RESTART_WAIT_S)) {
+            if ((up = ssh_ok(host, "true"))) break;
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+        }
+        if (!up) {
+            printf("ROBU did not come back within %d s.\n", RESTART_DOWN_S + RESTART_WAIT_S);
+            fflush(stdout);
+            state = FAILED;
+            return;
+        }
+        state = STARTING;
+        bool started = false;
+        bool ok = start_rcbot3(host.c_str(), port.c_str(), started);
+        started_rcbot3 = started;
+        state = ok ? DONE : FAILED;
+    }
+};
+
 static std::string exe_dir() {
     char path[PATH_MAX] = "";
 #ifdef __APPLE__
@@ -291,13 +534,411 @@ static void triangle(SDL_Renderer* r, float x1, float y1, float x2, float y2, fl
     SDL_RenderGeometry(r, nullptr, v, 3, nullptr, 0);
 }
 
-static void label(cv::Mat& img, const std::string& text, int x, int y) {
-    int base = 0;
-    cv::Size ts = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX, 0.5, 1, &base);
-    cv::rectangle(img, cv::Rect(x, y - ts.height - 6, ts.width + 8, ts.height + 10),
-                  cv::Scalar(0, 0, 0), cv::FILLED);
-    cv::putText(img, text, cv::Point(x + 4, y), cv::FONT_HERSHEY_SIMPLEX, 0.5,
-                cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+// ---- drawing text and bars with OpenCV into images shown as SDL textures ----
+// Text: FreeType with a real font (Helvetica Neue on macOS, DejaVu Sans on Linux), else
+// OpenCV's built-in Hershey font. Images are made at the display's pixel density (2x on a
+// Retina screen) and drawn at window size, so text is sharp.
+static cv::Ptr<cv::freetype::FreeType2> g_font[2];   // regular, bold
+static const double TEXT_SCALE = 1.15;               // all text this much larger than the sizes below
+
+static void load_fonts() {
+    struct Face { const char* path; int index; int bold; };
+    static const Face faces[] = {
+        {"/System/Library/Fonts/HelveticaNeue.ttc", 0, 0},
+        {"/System/Library/Fonts/HelveticaNeue.ttc", 1, 1},
+        {"/System/Library/Fonts/Helvetica.ttc", 0, 0},
+        {"/System/Library/Fonts/Helvetica.ttc", 1, 1},
+        {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0, 0},
+        {"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0, 1},
+    };
+    for (const Face& f : faces) {
+        if (g_font[f.bold] || access(f.path, R_OK) != 0) continue;
+        try {
+            cv::Ptr<cv::freetype::FreeType2> ft = cv::freetype::createFreeType2();
+            ft->loadFontData(f.path, f.index);
+            g_font[f.bold] = ft;
+        } catch (const cv::Exception&) {
+        }
+    }
+    if (!g_font[0]) g_font[1].reset();
+    else if (!g_font[1]) g_font[1] = g_font[0];
+    if (!g_font[0]) printf("No TrueType font found: using OpenCV's built-in font\n");
+}
+
+// An image in window coordinates, k image pixels per window pixel
+struct Canvas {
+    cv::Mat m;
+    double k = 1;
+    // bg: BGR, or BGRA for an overlay drawn with its alpha. For a transparent overlay give
+    // the text colour with alpha 0, so the edges of the letters blend to that colour.
+    void reset(int w, int h, double scale, const cv::Scalar& bg, bool alpha) {
+        k = scale;
+        m.create(std::max(1, (int)lround(h * k)), std::max(1, (int)lround(w * k)), alpha ? CV_8UC4 : CV_8UC3);
+        m.setTo(bg);
+    }
+    int p(double v) const { return (int)lround(v * k); }
+    void rect(double x, double y, double w, double h, const cv::Scalar& c) {
+        cv::rectangle(m, cv::Rect(p(x), p(y), std::max(1, p(w)), std::max(1, p(h))), c, cv::FILLED);
+    }
+    void line(double x1, double y1, double x2, double y2, const cv::Scalar& c, double thick = 1) {
+        cv::line(m, cv::Point(p(x1), p(y1)), cv::Point(p(x2), p(y2)), c, std::max(1, p(thick)), cv::LINE_AA);
+    }
+    // size: the font's height in window pixels; y: the baseline
+    void text(const std::string& s, double x, double y, double size, const cv::Scalar& c, bool bold = false) {
+        size *= TEXT_SCALE;
+        if (g_font[0])
+            g_font[bold]->putText(m, s, cv::Point(p(x), p(y)), std::max(6, p(size)), c, -1, cv::LINE_AA, true);
+        else
+            cv::putText(m, s, cv::Point(p(x), p(y)), cv::FONT_HERSHEY_SIMPLEX, size * k / 31.0, c,
+                        bold ? 2 : 1, cv::LINE_AA);
+    }
+    double width(const std::string& s, double size, bool bold = false) const {
+        size *= TEXT_SCALE;
+        int base = 0;
+        if (g_font[0]) return g_font[bold]->getTextSize(s, std::max(6, p(size)), -1, &base).width / k;
+        return cv::getTextSize(s, cv::FONT_HERSHEY_SIMPLEX, size * k / 31.0, bold ? 2 : 1, &base).width / k;
+    }
+    void text_right(const std::string& s, double right, double y, double size, const cv::Scalar& c,
+                    bool bold = false) {
+        text(s, right - width(s, size, bold), y, size, c, bold);
+    }
+};
+
+// image (BGR or BGRA) into a streaming texture, (re)created at its size; BGRA ones are
+// drawn with their alpha (translucent overlays)
+static SDL_Texture* to_texture(SDL_Renderer* r, SDL_Texture* tex, const cv::Mat& img) {
+    Uint32 fmt = img.channels() == 4 ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_BGR24;
+    int w = 0, h = 0;
+    Uint32 f = 0;
+    if (tex && (SDL_QueryTexture(tex, &f, nullptr, &w, &h) != 0 || w != img.cols || h != img.rows || f != fmt)) {
+        SDL_DestroyTexture(tex);
+        tex = nullptr;
+    }
+    if (!tex) {
+        tex = SDL_CreateTexture(r, fmt, SDL_TEXTUREACCESS_STREAMING, img.cols, img.rows);
+        if (tex && img.channels() == 4) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    }
+    if (tex) SDL_UpdateTexture(tex, nullptr, img.data, (int)img.step);
+    return tex;
+}
+
+// A texture redrawn only when what it shows (its key) changes: with the video on the
+// window redraws 30 times a second, mostly with the same text
+struct CachedTexture {
+    SDL_Texture* tex = nullptr;
+    std::string key;
+    Canvas c;
+    bool stale(const std::string& k) {
+        if (tex && k == key) return false;
+        key = k;
+        return true;
+    }
+    void upload(SDL_Renderer* r) { tex = to_texture(r, tex, c.m); }
+    void draw(SDL_Renderer* r, int x, int y, int w, int h) const {
+        if (!tex) return;
+        SDL_Rect dst = {x, y, w, h};
+        SDL_RenderCopy(r, tex, nullptr, &dst);
+    }
+    void destroy() {
+        if (tex) SDL_DestroyTexture(tex);
+        tex = nullptr;
+    }
+};
+
+// colours (BGR)
+static const cv::Scalar INK(64, 58, 52), FAINT(150, 144, 138), TRACK(232, 228, 224),
+    BLUE(214, 126, 28), AMBER(0, 140, 240), RED(48, 48, 214), GREEN(62, 150, 43);
+static cv::Scalar with_alpha(const cv::Scalar& c, double a) { return cv::Scalar(c[0], c[1], c[2], a); }
+
+// ROBU's Pi, from RCBot3's ROBU3S packets
+struct SysInfo {
+    double cpu = 0, load1 = 0, ram_used = 0, ram_total = 0, temp = 0, uptime = 0;
+    unsigned throttled = 0;
+    int wifi_dbm = 0, wifi_link = 0;
+    bool has_net = false;                      // the fields below (newer RCBot3)
+    double wifi_mbps = 0, tx_kbps = 0, rx_kbps = 0;
+    std::string ip, ssid;
+};
+// ROBU3H (once a second from RCBot3) and what the remote measures itself
+struct Health {
+    bool has = false;                          // a recent ROBU3H
+    double arm_mhz = 0, arm_max_mhz = 0, core_v = 0, sd_used = 0, sd_total = 0;
+    unsigned pings = 0, echoes = 0, far = 0, cmd_rx = 0, cmd_expected = 0;
+    double rtt_ms = -1;                        // last round trip, -1 none recent
+    int down_rx = 0, down_expected = 0;        // telemetry received / sent in the last second
+    long edges_l = -1, edges_r = -1;           // encoder edges since RCBot3 started, -1 unknown
+    int stalled = 0;                           // bit 1 left, bit 2 right
+    bool cam_on = false;
+    double fps = 0, drops_s = 0, light = -1, motion = -1;   // light, motion: 0-1, -1 unknown
+};
+static std::string loss_text(unsigned got, unsigned expected) {
+    if (!expected) return "--";
+    char t[16];
+    snprintf(t, sizeof(t), "%.0f %%", 100.0 * (expected - std::min(got, expected)) / expected);
+    return t;
+}
+static double edges_to_m(long edges) { return edges / EDGES_PER_TURN * M_PI * WHEEL_DIAMETER_MM / 1000; }
+static std::string rate_text(double kbps) {
+    char t[32];
+    if (kbps >= 1000) snprintf(t, sizeof(t), "%.1f Mbit/s", kbps / 1000);
+    else snprintf(t, sizeof(t), "%.0f kbit/s", kbps);
+    return t;
+}
+
+// Telemetry over the bottom of the video: a translucent band (BGRA) with ROBU's direction,
+// each wheel's PWM, the obstacle distance and both wheels' speeds
+static void draw_hud(Canvas& c, int w, bool link, int dir, int pwm_l, int pwm_r, double dist,
+                     double wl, double wr, double scale, int stalled) {
+    const cv::Scalar white(255, 255, 255, 255), dim(205, 205, 205, 255);
+    c.m.setTo(cv::Scalar(20, 18, 16, 150));
+    if (!link) {
+        c.text("No telemetry from ROBU", 16, 26, 16, cv::Scalar(110, 110, 255, 255), true);
+        return;
+    }
+    const char* name = DIR_NAME[(dir >= 0 && dir <= 4) ? dir : 0];
+    c.text(name, 16, 26, 17, dir ? cv::Scalar(40, 160, 255, 255) : white, true);
+    double px = std::max(150.0, 30 + c.width("BACKWARD", 17, true));
+    if (stalled) {   // powered but the encoder sees no movement: in place of the PWM
+        std::string st = stalled == 3 ? "BOTH WHEELS STALLED" : stalled == 1 ? "LEFT WHEEL STALLED" : "RIGHT WHEEL STALLED";
+        c.text(st, px, 26, 15, cv::Scalar(90, 90, 255, 255), true);
+    } else {
+        c.text("PWM", px, 26, 13, dim);
+        c.text("L " + std::to_string(pwm_l) + "    R " + std::to_string(pwm_r), px + c.width("PWM", 13) + 10, 26, 15, white);
+    }
+    bool near = dist >= 0 && dist < 25;
+    std::string ob = dist < 0 ? "none" : std::to_string((int)lround(dist)) + " cm";
+    double right = w - 16;
+    c.text_right(ob, right, 26, 17, near ? cv::Scalar(90, 90, 255, 255) : white, true);
+    c.text_right("obstacle", right - c.width(ob, 17, true) - 8, 26, 13, dim);
+
+    double v[2] = {wl, wr};
+    const char* side[2] = {"left wheel", "right wheel"};
+    double half = (w - 32) / 2.0;
+    for (int i = 0; i < 2; i++) {
+        double x = 16 + i * half, y = 40, bar_x = x + 78, bar_w = half - 78 - 56;
+        c.text(side[i], x, y + 11, 12, dim);
+        c.rect(bar_x, y + 1, bar_w, 10, cv::Scalar(255, 255, 255, 50));
+        if (v[i] > 0)
+            c.rect(bar_x, y + 1, std::max(2.0, std::min(bar_w, v[i] / scale * bar_w)), 10,
+                   cv::Scalar(240, 165, 50, 235));
+        char t[16];
+        snprintf(t, sizeof(t), v[i] >= 0 ? "%.1f" : "--", v[i]);
+        c.text(t, bar_x + bar_w + 8, y + 11, 14, white);
+    }
+}
+
+// Labels for the control panel's bars, over them (transparent BGRA)
+static void draw_panel_text(Canvas& c, const std::string& speed, const std::string& balance,
+                            const std::string& obstacle, int pan, int tilt, bool gamepad, bool link) {
+    c.text("Speed", 240, 22, 13, with_alpha(INK, 255), true);
+    c.text_right(speed, 430, 22, 13, with_alpha(INK, 255));
+    c.text("Wheel balance", 240, 62, 13, with_alpha(INK, 255), true);
+    c.text_right(balance, 430, 62, 13, with_alpha(INK, 255));
+    c.text("Obstacle", 240, 102, 13, with_alpha(INK, 255), true);
+    c.text_right(obstacle, 430, 102, 13, with_alpha(INK, 255));
+    c.text("Camera", 240, 142, 13, with_alpha(INK, 255), true);
+    c.text_right("pan " + std::to_string(pan) + "   tilt " + std::to_string(tilt), 430, 142, 12,
+                 with_alpha(FAINT, 255));
+    c.text(gamepad ? "gamepad" : "no gamepad", 36, 286, 12, with_alpha(FAINT, 255));
+    c.text(link ? "ROBU" : "no link", 92 + 18 - c.width(link ? "ROBU" : "no link", 11) / 2, 180, 11,
+           with_alpha(FAINT, 255));
+}
+
+// Wheel speeds below the controls, when the camera is off (BGR)
+static void draw_wheels(Canvas& c, bool link, double wl, double wr, double scale) {
+    c.m.setTo(cv::Scalar(250, 249, 248));
+    const char* names[2] = {"Left wheel", "Right wheel"};
+    double v[2] = {wl, wr};
+    for (int i = 0; i < 2; i++) {
+        double y = 8 + i * 26;
+        bool known = link && v[i] >= 0;
+        c.text(names[i], 20, y + 12, 13, INK, true);
+        c.rect(120, y + 1, 260, 14, TRACK);
+        if (known && v[i] > 0) c.rect(120, y + 1, std::max(2.0, std::min(260.0, v[i] / scale * 260)), 14, BLUE);
+        char t[16];
+        snprintf(t, sizeof(t), known ? "%.1f" : "--", v[i]);
+        c.text(t, 390, y + 13, 14, INK);
+    }
+}
+
+// System panel (BGR): ROBU's Pi, the link, the sensors
+static void draw_stats(Canvas& c, bool have, const SysInfo& s, const Health& h, bool link) {
+    c.m.setTo(cv::Scalar(250, 249, 248));
+    const double LX = 20, VX = 82, BW = 158, BV = VX + BW + 10;
+    c.line(16, 1, PANEL_W - 16, 1, TRACK);
+    c.text("ROBU's Pi", LX, 21, 14, INK, true);
+    c.text_right("x / X hides", PANEL_W - 20, 21, 11, FAINT);
+    char t[160];
+    auto bar = [&](double y, const char* name, double frac, const cv::Scalar& col, const std::string& value) {
+        c.text(name, LX, y + 10, 12, INK);
+        c.rect(VX, y + 1, BW, 10, TRACK);
+        c.rect(VX, y + 1, std::max(2.0, BW * std::min(1.0, std::max(0.0, frac))), 10, col);
+        c.text(value, BV, y + 10, 12, INK);
+    };
+    auto row = [&](double y, const char* name, const std::string& value, const cv::Scalar& col = INK,
+                   bool bold = false) {
+        c.text(name, LX, y, 12, INK);
+        c.text(value, VX, y, 12, col, bold);
+    };
+    auto section = [&](double y, const char* name) {
+        c.line(LX, y - 13, PANEL_W - 20, y - 13, TRACK);
+        c.text(name, LX, y, 13, INK, true);
+    };
+    if (!have) {
+        c.text("No system info from ROBU (no link, or RCBot3 needs restarting)", LX, 52, 12, FAINT);
+        return;
+    }
+    snprintf(t, sizeof(t), "up %d min", (int)(s.uptime / 60));
+    c.text(t, LX + 6 + c.width("ROBU's Pi", 14, true), 21, 11, FAINT);
+
+    // the Pi
+    snprintf(t, sizeof(t), "%.0f %%    load %.2f", s.cpu, s.load1);
+    bar(29, "CPU", s.cpu / 100, s.cpu > 85 ? RED : s.cpu > 60 ? AMBER : BLUE, t);
+    if (h.has && h.arm_max_mhz > 0) {   // the firmware halves the clock on under-voltage
+        bool slow = h.arm_mhz < 0.95 * h.arm_max_mhz;
+        snprintf(t, sizeof(t), "%.0f of %.0f MHz   core %.2f V", h.arm_mhz, h.arm_max_mhz, h.core_v);
+        bar(46, "Clock", h.arm_mhz / h.arm_max_mhz, slow ? AMBER : BLUE, t);
+    } else {
+        row(56, "Clock", "--", FAINT);
+    }
+    snprintf(t, sizeof(t), "%.0f / %.0f MB", s.ram_used, s.ram_total);
+    bar(63, "RAM", s.ram_total > 0 ? s.ram_used / s.ram_total : 0, s.ram_used > 0.85 * s.ram_total ? RED : BLUE, t);
+    if (h.has && h.sd_total > 0) {
+        snprintf(t, sizeof(t), "%.1f / %.1f GB used", h.sd_used, h.sd_total);
+        bar(80, "SD card", h.sd_used / h.sd_total, h.sd_used > 0.9 * h.sd_total ? RED : BLUE, t);
+    } else {
+        row(90, "SD card", "--", FAINT);
+    }
+    snprintf(t, sizeof(t), "%.1f C", s.temp);
+    bar(97, "Temp", s.temp / 85, s.temp > 80 ? RED : s.temp > 70 ? AMBER : BLUE, t);
+    // power: the Pi has no battery gauge; its firmware flags low supply voltage
+    std::string power;
+    cv::Scalar pc = GREEN;
+    if (s.throttled & 0x1) { power = "UNDER-VOLTAGE: low battery / supply"; pc = RED; }
+    else if (s.throttled & 0x10000) { power = "OK now, was under-voltage since boot"; pc = AMBER; }
+    else power = "OK (voltage never low since boot)";
+    if (s.throttled & 0x4) power += ", throttled";
+    row(124, "Power", power, pc, (s.throttled & 0x1) != 0);
+
+    // the link
+    section(150, "Link");
+    std::string wifi = s.wifi_dbm ? std::to_string(s.wifi_dbm) + " dBm" : "signal unknown";
+    if (s.has_net && s.wifi_mbps > 0) {
+        snprintf(t, sizeof(t), "    link %.0f Mbit/s", s.wifi_mbps);
+        wifi += t;
+    }
+    bar(158, "Wi-Fi", s.wifi_dbm ? (s.wifi_dbm + 90) / 60.0 : 0,
+        !s.wifi_dbm ? TRACK : s.wifi_dbm < -75 ? RED : s.wifi_dbm < -67 ? AMBER : GREEN, wifi);
+    if (s.has_net)
+        row(185, "Traffic", "up " + rate_text(s.tx_kbps) + "     down " + rate_text(s.rx_kbps));
+    else
+        row(185, "Traffic", "restart RCBot3 on ROBU to get it", FAINT);
+    std::string delay = h.rtt_ms >= 0 ? std::to_string((int)lround(h.rtt_ms)) + " ms round trip" : "-- ms";
+    std::string lost = "lost: to ROBU " + (h.has ? loss_text(h.cmd_rx, h.cmd_expected) : std::string("--")) +
+                       "    from ROBU " + loss_text(h.down_rx, h.down_expected);
+    bool bad_link = h.rtt_ms > 100 || (h.has && h.cmd_expected && h.cmd_rx < 0.9 * h.cmd_expected) ||
+                    (h.down_expected && h.down_rx < 0.9 * h.down_expected);
+    row(202, "Delay", delay + "     " + lost, bad_link ? RED : INK);
+    if (s.has_net) {
+        c.text("IP", LX, 219, 12, INK);
+        c.text(s.ip, VX, 219, 12, INK, true);
+        if (!s.ssid.empty()) c.text("on " + s.ssid, VX + 10 + c.width(s.ip, 12, true), 219, 12, FAINT);
+    } else {
+        row(219, "IP", "--", FAINT);
+    }
+
+    // the sensors
+    section(245, "Sensors");
+    if (h.has && h.pings) {
+        double echo = 100.0 * h.echoes / h.pings, far = 100.0 * h.far / h.pings;
+        snprintf(t, sizeof(t), "echo on %.0f %% of %u pings/s    %.0f %% out of range", echo, h.pings, far);
+        row(266, "Sonar", t, echo < 80 ? RED : INK, echo < 80);
+    } else {
+        row(266, "Sonar", h.has ? "not pinging" : "--", FAINT);
+    }
+    if (h.edges_l >= 0) {
+        snprintf(t, sizeof(t), "L %.1f m   R %.1f m", edges_to_m(h.edges_l), edges_to_m(h.edges_r));
+        std::string w = t;
+        if (h.stalled) {
+            row(283, "Wheels", w, INK);
+            std::string st = h.stalled == 3 ? "BOTH STALLED" : h.stalled == 1 ? "LEFT STALLED" : "RIGHT STALLED";
+            c.text(st, VX + c.width(w, 12) + 14, 283, 12, RED, true);
+        } else {
+            snprintf(t, sizeof(t), "    (%ld / %ld edges)", h.edges_l, h.edges_r);
+            row(283, "Wheels", w + t);
+        }
+    } else {
+        row(283, "Wheels", link ? "restart RCBot3 on ROBU to get the odometer" : "--", FAINT);
+    }
+    if (h.cam_on) {
+        snprintf(t, sizeof(t), "%.0f fps   %.0f dropped/s", h.fps, h.drops_s);
+        std::string cam = t;
+        if (h.light >= 0) {
+            snprintf(t, sizeof(t), "    light %.0f %%    motion %.1f %%", h.light * 100, h.motion * 100);
+            cam += t;
+        }
+        row(300, "Camera", cam, h.light >= 0 && h.light < 0.12 ? AMBER : INK);
+    } else {
+        row(300, "Camera", "off", FAINT);
+    }
+}
+
+struct Binding { const char *action, *keys, *pad; };
+static const Binding BINDINGS[] = {
+    {"Drive (hold)",         "W  A  S  D",       "Right stick"},
+    {"Speed +/- 25",         "Up / Down",        "D-pad up / down"},
+    {"Speed gears",          "1 - 6",            ""},
+    {"Wheel balance",        "Left / Right",     "D-pad left / right"},
+    {"Reset wheel balance",  "Q",                "Right stick click"},
+    {"Move camera (hold)",   "I  K  J  L",       "Left stick"},
+    {"Centre camera",        "Space, M",         "Left stick click"},
+    {"Camera on / off",      "C",                "Y"},
+    {"Object detection",     "V",                "B"},
+    {"System panel",         "X",                "X"},
+    {"Help",                 "H, Help button",   "A"},
+    {"Restart ROBU",         "F1 twice",         "Start twice"},
+    {"Shut down ROBU",       "F2 twice",         "LT + RT, hold 1 s"},
+    {"Stop + quit RCBot3",   "Esc",              "Back"},
+};
+
+// Help over the whole window (BGRA): every key and gamepad binding, sized to the window
+static void draw_help(Canvas& c, int w, int h) {
+    c.m.setTo(cv::Scalar(34, 28, 24, 232));
+    // the stripe is opaque-ish like the backdrop: a filled rectangle replaces alpha, it does not blend
+    const cv::Scalar white(255, 255, 255, 255), head(110, 190, 255, 255), dim(175, 175, 175, 255),
+        stripe(48, 42, 38, 236);
+    const int n = (int)(sizeof(BINDINGS) / sizeof(BINDINGS[0]));
+    double row = std::max(17.0, std::min(30.0, (h - 110.0) / n));
+    double size = std::min(18.0, row * 0.62);
+    double gap = size * 2.2;
+    double wa = 0, wk = 0, wp = 0;
+    for (const Binding& b : BINDINGS) {
+        wa = std::max(wa, c.width(b.action, size));
+        wk = std::max(wk, c.width(b.keys, size, true));
+        wp = std::max(wp, c.width(b.pad, size));
+    }
+    wk = std::max(wk, c.width("Keyboard", size));
+    double table_w = wa + gap + wk + gap + wp;
+    double x0 = std::max(12.0, (w - table_w) / 2), xk = x0 + wa + gap, xp = xk + wk + gap;
+    double y = std::max(size * 2, (h - (n * row + size * 5.5)) / 2 + size * 1.4);
+    c.text("ROBU remote controls", x0, y, size * 1.35, white, true);
+    y += size * 2.1;
+    c.text("Action", x0, y, size * 0.85, head, true);
+    c.text("Keyboard", xk, y, size * 0.85, head, true);
+    c.text("Gamepad", xp, y, size * 0.85, head, true);
+    y += size * 0.6;
+    c.line(x0, y, x0 + table_w, y, cv::Scalar(120, 120, 120, 255));
+    for (int i = 0; i < n; i++) {
+        const Binding& b = BINDINGS[i];
+        if (i % 2 == 0) c.rect(x0 - 6, y + 2, table_w + 12, row, stripe);
+        double base = y + row * 0.5 + size * 0.36 + 2;
+        c.text(b.action, x0, base, size, white);
+        c.text(b.keys, xk, base, size, white, true);
+        c.text(b.pad, xp, base, size, white);
+        y += row;
+    }
+    y += size * 1.6;
+    c.text("H, Esc, A or a click closes this", x0, y, size * 0.85, dim);
 }
 
 // Object detection on its own thread, always on the newest frame
@@ -344,10 +985,8 @@ struct DetectionWorker {
 };
 
 int main(int argc, char** argv) {
-    const char* host = argc > 1 ? argv[1] : DEFAULT_HOST;
+    std::string host_name = argc > 1 ? argv[1] : DEFAULT_HOST;   // can change: see ask_after_failure
     const char* port = argc > 2 ? argv[2] : DEFAULT_PORT;
-    int sock = open_socket(host, port);
-    if (sock < 0) return 1;
 
     // gamepad first, so it can answer the questions below. On macOS SDL2's MFi backend
     // claims gamepads like the F310 but reports none to this program: use IOKit's.
@@ -371,7 +1010,15 @@ int main(int argc, char** argv) {
         return 0;
     }
     bool own_rcbot3 = false;   // true: this remote started RCBot3, so it also stops it
-    if (!start_rcbot3(host, port, own_rcbot3)) return 1;
+    int sock = -1;
+    for (;;) {   // connect; on failure ask: try again, new address, or exit
+        sock = open_socket(host_name.c_str(), port);
+        if (sock >= 0 && start_rcbot3(host_name.c_str(), port, own_rcbot3)) break;
+        if (sock >= 0) close(sock);
+        sock = -1;
+        if (!ask_after_failure(pad, host_name)) return 1;
+    }
+    const char* host = host_name.c_str();   // fixed from here on
 
     bool camera = false;              // asked ROBU to stream
     VideoReceiver video;              // camera: receive and analyse the video here
@@ -379,6 +1026,9 @@ int main(int argc, char** argv) {
     bool show_video = false, detecting = false;
     std::string dir = exe_dir();
     int ox = 0, win_w = PANEL_W, win_h = PANEL_H;   // the control panel sits right of the video
+    int vid_w = VIDEO_W, vid_h = VIDEO_H;            // the video's size in the window (see below)
+    bool video_waiting = true;                       // no frame since the camera came on
+    bool stats_on = false;            // system panel below the controls (x / gamepad X)
     SDL_Window* win = nullptr;
     SDL_Renderer* ren = nullptr;
     SDL_Texture* tex = nullptr;
@@ -394,18 +1044,19 @@ int main(int argc, char** argv) {
         if (tex) SDL_UpdateTexture(tex, nullptr, img.data, (int)img.step);
     };
     // window size: video left of the panel when it is shown here
+    // panel: the controls, then (camera off) the wheel speeds, then the system panel if on;
+    // with the camera on, the wheel speeds and telemetry are drawn over the video instead
+    auto panel_h = [&] {
+        return WHEELS_Y + (show_video ? 0 : WHEELS_H) + (stats_on ? STATS_H : 0);
+    };
     auto layout = [&] {
-        ox = show_video ? VIDEO_W : 0;
+        ox = show_video ? vid_w : 0;
         win_w = ox + PANEL_W;
-        win_h = show_video ? VIDEO_H : PANEL_H;
+        win_h = show_video ? std::max(vid_h, panel_h()) : panel_h();
+        if (show_video) video_waiting = true;
         if (!win) return;
         SDL_SetWindowSize(win, win_w, win_h);
         SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
-        if (show_video) {
-            cv::Mat waiting(VIDEO_H, VIDEO_W, CV_8UC3, cv::Scalar(40, 40, 40));
-            label(waiting, "Waiting for ROBU's camera...", 200, 245);
-            upload(waiting);
-        }
     };
     // camera on: ROBU streams here (asked for in every packet), shown with object detection
     // The receiver and detection start the first time and then keep running: with the camera
@@ -472,8 +1123,18 @@ int main(int argc, char** argv) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");   // smooth video scaling
+    // the video as big as fits on the screen beside the panel (4:3, as ROBU's camera)
+    SDL_Rect usable;
+    if (SDL_GetDisplayUsableBounds(0, &usable) == 0) {
+        int h = std::min(usable.h - 40, (usable.w - PANEL_W - 16) * 3 / 4);   // 40: title bar
+        vid_h = std::max(VIDEO_H, std::min(VIDEO_MAX_H, h)) / 4 * 4;
+        vid_w = vid_h * 4 / 3;
+    }
+    load_fonts();
+    layout();
     win = SDL_CreateWindow("ROBU remote", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                           win_w, win_h, 0);
+                           win_w, win_h, SDL_WINDOW_ALLOW_HIGHDPI);
     // no vsync: the loop must not sit waiting for the display while keys are pressed
     ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED) : nullptr;
     if (!ren) {
@@ -486,9 +1147,13 @@ int main(int argc, char** argv) {
     printf("  hold w a s d to drive (release to stop)\n");
     printf("  up/down speed +/-25, 1-6 speed gears, left/right wheel balance, q reset balance\n");
     printf("  hold i k j l to move the camera, space centre,\n  c camera on/off, v object detection on/off\n");
+    printf("  x system panel on/off, h help (or click Help)\n");
     printf("Gamepad (works with the window in the background too):\n");
     printf("  right stick drive (push further = faster, up to the set speed),\n  left stick camera (click: centre)\n");
-    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance, X reset balance,\n  Y camera on/off, B object detection on/off, Back = Esc\n");
+    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance, X system panel on/off,\n  Y camera on/off, B object detection on/off, Back = Esc\n");
+    printf("F1 or gamepad Start, pressed twice: restart ROBU (reboot, then reconnect)\n");
+    printf("F2 pressed twice, or gamepad LT + RT held 1 s: shut ROBU down (power off its Pi)\n");
+    printf("Gamepad A: help\n");
     printf(own_rcbot3 ? "Esc (or Back) or closing the window stops ROBU and quits RCBot3\n"
                       : "Esc (or Back) stops ROBU and quits RCBot3; closing the window only closes the remote\n");
     fflush(stdout);
@@ -498,7 +1163,7 @@ int main(int argc, char** argv) {
     double pan = 90, tilt = 90;
     unsigned int seq = 0;
     Uint32 last_send = 0, last_telemetry = 0, last_frame = SDL_GetTicks(), last_render = 0;
-    char last_shown[160] = "";                // what the window last showed, to skip identical redraws
+    char last_shown[400] = "";                // what the window last showed, to skip identical redraws
     bool exposed = false;
     int wait_ms = 4;                          // how long the loop may sleep waiting for an event
     int sent_dir = -1, sent_speed = -1, sent_balance = 99, sent_pan = -1, sent_tilt = -1;
@@ -509,9 +1174,85 @@ int main(int argc, char** argv) {
     int robu_dir = 0, robu_left = 0, robu_right = 0;
     double robu_dist = -1;
     int robu_cam = 0;                         // 0 off, 1 streaming, 2 asked for but not running
+    double wheel_left = -1, wheel_right = -1;   // wheel speeds from ROBU, -1 unknown (older RCBot3)
+    double wheel_scale = WHEEL_SCALE_MIN;
     uint64_t shown = 0;
     char last_title[200] = "";
     bool running = true, quit_robu = false;
+    bool help_shown = false;
+    SysInfo sys;
+    Uint32 sys_rx = 0;                         // when the last ROBU3S arrived, 0 = never
+    Health health;
+    Uint32 health_rx = 0;                      // when the last ROBU3H arrived
+    unsigned stats_version = 0;                // changes whenever the system panel's data does
+    unsigned ping_id = 0;
+    Uint64 ping_sent = 0;                      // SDL performance counter at the last ping
+    Uint32 last_ping = 0, rtt_at = 0;
+    unsigned tseq_first = 0, tseq_newest = 0, tseq_rx = 0;   // telemetry numbering, this second
+    bool tseq_counting = false;
+    Uint32 tseq_window = 0;
+    cv::Mat small_prev;                        // previous frame, 80 x 60 grey: camera motion
+    Uint32 cam_window = 0;
+    uint64_t skipped_before = 0;
+    // text and bars, drawn with OpenCV, redrawn only when they change (see CachedTexture)
+    CachedTexture hud_t, stats_t, help_t, help_btn_t, wheels_t, panel_t, info_t, waiting_t;
+    std::vector<Detection> video_found;       // the shown frame's detections, in frame pixels
+    int frame_w = VIDEO_W, frame_h = VIDEO_H;
+    std::string video_info;
+    Uint32 triggers_since = 0;                // since when LT + RT are both held, 0 = not
+    bool triggers_fired = false;              // ... and the shutdown they asked for has started
+    auto toggle_stats = [&] {
+        stats_on = !stats_on;
+        printf("System panel %s\n", stats_on ? "on" : "off");
+        fflush(stdout);
+        layout();
+    };
+    Restart* restart = new Restart;           // never freed: see Restart
+    bool restarting = false;                  // a restart or shutdown is running
+    bool robu_off = false;                    // ROBU was shut down: nothing is sent
+    Uint32 restart_armed = 0;                 // time of the first F1 / F2 press, 0 = none
+    bool armed_shutdown = false;              // what that first press was for
+
+    // restart (or reconnect after a shutdown), or shut down, now
+    auto power_now = [&](bool shutdown) {
+        restart_armed = 0;
+        held.clear();
+        // stop now and let RCBot3 quit cleanly (motors off, camera off, pins released)
+        if (!robu_off) {
+            for (int i = 0; i < 3; i++) {
+                char msg[80];
+                int n = snprintf(msg, sizeof(msg), "ROBU3 %u 0 %d %d %d %d 1 0", ++seq, speed, balance,
+                                 (int)lround(pan), (int)lround(tilt));
+                send(sock, msg, n, 0);
+            }
+        }
+        restarting = true;
+        restart->begin(host, port, shutdown ? Restart::POWER_OFF
+                                            : robu_off ? Restart::RECONNECT : Restart::REBOOT);
+        robu_off = false;
+    };
+
+    // F1 / Start restart, F2 shut down: the first press arms, a second press of the same one
+    // within RESTART_CONFIRM_MS does it
+    auto request_power = [&](bool shutdown) {
+        Uint32 t = SDL_GetTicks();
+        if (restarting) return;
+        if (shutdown && robu_off) return;     // already off
+        if (!restart_armed || armed_shutdown != shutdown || t - restart_armed > RESTART_CONFIRM_MS) {
+            restart_armed = t ? t : 1;
+            armed_shutdown = shutdown;
+            if (shutdown)
+                printf("Press F2 again within %u s to SHUT DOWN ROBU (gamepad: hold LT + RT)\n",
+                       RESTART_CONFIRM_MS / 1000);
+            else
+                printf("Press F1 (or gamepad Start) again within %u s to %s\n",
+                       RESTART_CONFIRM_MS / 1000, robu_off ? "reconnect to ROBU once it is switched on"
+                                                           : "restart ROBU");
+            fflush(stdout);
+            return;
+        }
+        power_now(shutdown);
+    };
 
     // D-pad: speed and wheel balance, like the arrow keys
     auto dpad = [&](int b) {
@@ -535,13 +1276,31 @@ int main(int argc, char** argv) {
                     dpad(b);
                     dpad_button = b;
                     dpad_next = SDL_GetTicks() + DPAD_REPEAT_DELAY_MS;
-                } else if (b == SDL_CONTROLLER_BUTTON_X) balance = 0;
+                } else if (b == SDL_CONTROLLER_BUTTON_X) toggle_stats();
+                else if (b == SDL_CONTROLLER_BUTTON_RIGHTSTICK) { balance = 0; wheel_scale = WHEEL_SCALE_MIN; }
                 else if (b == SDL_CONTROLLER_BUTTON_LEFTSTICK) { pan = 90; tilt = 90; }
                 else if (b == SDL_CONTROLLER_BUTTON_Y) { if (camera) camera_off(); else camera_on(); }
                 else if (b == SDL_CONTROLLER_BUTTON_B) toggle_detection();
                 else if (b == SDL_CONTROLLER_BUTTON_BACK) { quit_robu = true; running = false; }
+                else if (b == SDL_CONTROLLER_BUTTON_START) request_power(false);
+                else if (b == SDL_CONTROLLER_BUTTON_A || b == SDL_CONTROLLER_BUTTON_GUIDE) help_shown = !help_shown;
+                else {
+                    printf("Gamepad button %s pressed (not used)\n",
+                           SDL_GameControllerGetStringForButton((SDL_GameControllerButton)b));
+                    fflush(stdout);
+                }
+            } else if (e.type == SDL_JOYBUTTONDOWN && pad.gc && e.jbutton.which == pad.id &&
+                       !raw_button_mapped(pad.gc, e.jbutton.button)) {
+                printf("Gamepad raw button %d pressed (not mapped to any gamepad button)\n",
+                       e.jbutton.button);
+                fflush(stdout);
             } else if (e.type == SDL_CONTROLLERBUTTONUP && e.cbutton.button == dpad_button) {
                 dpad_button = -1;
+            } else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+                int mx = e.button.x, my = e.button.y;
+                int bx = ox + HELP_BTN_X, by = HELP_BTN_Y;
+                if (help_shown) help_shown = false;   // a click anywhere closes help
+                else if (mx >= bx && mx < bx + HELP_BTN_W && my >= by && my < by + HELP_BTN_H) help_shown = true;
             } else if (e.type == SDL_QUIT) running = false;
             else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_EXPOSED) exposed = true;
             else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
@@ -563,11 +1322,18 @@ int main(int argc, char** argv) {
                 else if (k == SDLK_RIGHT) balance = std::max(-MAX_BALANCE, balance - 1);
                 else if (repeat) { /* ignore */ }
                 else if (k >= SDLK_1 && k <= SDLK_6) speed = GEAR_PWM[k - SDLK_0];
-                else if (k == SDLK_q) balance = 0;
+                else if (k == SDLK_q) { balance = 0; wheel_scale = WHEEL_SCALE_MIN; }
                 else if (k == SDLK_SPACE || k == SDLK_m) { pan = 90; tilt = 90; }
                 else if (k == SDLK_c) { if (camera) camera_off(); else camera_on(); }
                 else if (k == SDLK_v) toggle_detection();
-                else if (k == SDLK_ESCAPE) { quit_robu = true; running = false; }
+                else if (k == SDLK_ESCAPE) {
+                    if (help_shown) help_shown = false;   // Esc closes help first, not RCBot3
+                    else { quit_robu = true; running = false; }
+                }
+                else if (k == SDLK_h) help_shown = !help_shown;
+                else if (k == SDLK_x) toggle_stats();
+                else if (k == SDLK_F1) request_power(false);
+                else if (k == SDLK_F2) request_power(true);
             } else if (e.type == SDL_KEYUP) {
                 int d = key_direction(e.key.keysym.sym);
                 if (d) held.erase(std::remove(held.begin(), held.end(), d), held.end());
@@ -616,12 +1382,56 @@ int main(int argc, char** argv) {
         tilt = std::min(180.0, std::max(0.0, tilt));
         int ipan = (int)lround(pan), itilt = (int)lround(tilt);
 
+        // restart or shutdown in progress, or ROBU shut down: send nothing (RCBot3 is gone)
+        if (restart_armed && now - restart_armed > RESTART_CONFIRM_MS) restart_armed = 0;
+        // gamepad LT + RT held together for SHUTDOWN_HOLD_MS: shut ROBU down
+        // (F310: digital triggers, reported as trigger axes at full travel)
+        bool triggers = pad.axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 0.5 &&
+                        pad.axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 0.5;
+        if (!triggers) {
+            triggers_since = 0;
+            triggers_fired = false;
+        } else if (!triggers_since) {
+            triggers_since = now ? now : 1;
+            if (!restarting && !robu_off) {
+                printf("Keep holding LT + RT to shut ROBU down\n");
+                fflush(stdout);
+            }
+        } else if (!triggers_fired && now - triggers_since >= SHUTDOWN_HOLD_MS) {
+            triggers_fired = true;
+            if (!restarting && !robu_off) {
+                printf("LT + RT held: shutting ROBU down\n");
+                fflush(stdout);
+                help_shown = false;
+                power_now(true);
+            }
+        }
+        if (restarting) {
+            int st = restart->state;
+            if (st == Restart::DONE || st == Restart::FAILED || st == Restart::OFF) {
+                restarting = false;
+                if (st == Restart::OFF) {
+                    robu_off = true;
+                    own_rcbot3 = false;   // nothing left on ROBU to stop
+                } else if (st == Restart::DONE) {
+                    if (restart->started_rcbot3) own_rcbot3 = true;
+                    printf("ROBU restarted: driving again\n");
+                } else if (restart->action == Restart::POWER_OFF) {
+                    printf("ROBU shutdown did not happen; the remote keeps trying to reach RCBot3\n");
+                } else {
+                    printf("ROBU restart did not finish; the remote keeps trying to reach RCBot3\n");
+                }
+                fflush(stdout);
+                held.clear();
+            }
+        }
+
         // send at once on a change of direction, within 20 ms on other changes (the stick's
         // speed changes continuously), else as a heartbeat
         bool other_changed = drive_speed != sent_speed || balance != sent_balance ||
                              ipan != sent_pan || itilt != sent_tilt || camera != sent_camera;
-        if (dir != sent_dir || (other_changed && now - last_send >= CAMERA_SEND_MS) ||
-            now - last_send >= HEARTBEAT_MS) {
+        if (!restarting && !robu_off && (dir != sent_dir || (other_changed && now - last_send >= CAMERA_SEND_MS) ||
+            now - last_send >= HEARTBEAT_MS)) {
             last_send = now;
             char msg[80];
             int n = snprintf(msg, sizeof(msg), "ROBU3 %u %d %d %d %d %d 0 %d", ++seq, dir,
@@ -638,20 +1448,110 @@ int main(int argc, char** argv) {
                       stick_push(lx) > 0 || stick_push(ly) > 0 || keys[SDL_SCANCODE_I] ||
                       keys[SDL_SCANCODE_K] || keys[SDL_SCANCODE_J] || keys[SDL_SCANCODE_L];
         wait_ms = moving ? 4 : (int)std::max<Sint32>(1, (Sint32)HEARTBEAT_MS - (Sint32)(now - last_send));
+        if (triggers_since && !triggers_fired)   // wake when the hold is long enough
+            wait_ms = std::min(wait_ms, (int)std::max<Sint32>(1, (Sint32)(SHUTDOWN_HOLD_MS + 1) - (Sint32)(now - triggers_since)));
 
-        char buf[128];
+        char buf[512];   // ROBU3S with a long network name is ~200 bytes
         ssize_t n;
         while ((n = recv(sock, buf, sizeof(buf) - 1, MSG_DONTWAIT)) > 0) {
             buf[n] = 0;
-            int cam = 0;
-            int got = sscanf(buf, "ROBU3T %d %d %d %lf %d", &robu_dir, &robu_left, &robu_right,
-                             &robu_dist, &cam);
+            if (!strncmp(buf, "ROBU3S ", 7)) {   // ROBU's Pi, once a second
+                SysInfo si;
+                int used = 0;
+                if (sscanf(buf, "ROBU3S %lf %lf %lf %lf %lf %x %d %d %lf%n", &si.cpu, &si.load1,
+                           &si.ram_used, &si.ram_total, &si.temp, &si.throttled, &si.wifi_dbm,
+                           &si.wifi_link, &si.uptime, &used) == 9) {
+                    // newer RCBot3: link speed, traffic, address, network name (rest of line)
+                    char ip[48] = "";
+                    int more = 0;
+                    if (sscanf(buf + used, " %lf %lf %lf %47s %n", &si.wifi_mbps, &si.tx_kbps,
+                               &si.rx_kbps, ip, &more) == 4) {
+                        si.has_net = true;
+                        si.ip = ip;
+                        if (more > 0) si.ssid = buf + used + more;
+                        while (!si.ssid.empty() && (si.ssid.back() == '\n' || si.ssid.back() == '\r'))
+                            si.ssid.pop_back();
+                    }
+                    sys = si;
+                    sys_rx = now;
+                    stats_version++;
+                }
+                continue;
+            }
+            if (!strncmp(buf, "ROBU3H ", 7)) {   // health, once a second
+                Health& h = health;
+                if (sscanf(buf, "ROBU3H %lf %lf %lf %lf %lf %u %u %u %u %u", &h.arm_mhz, &h.arm_max_mhz,
+                           &h.core_v, &h.sd_used, &h.sd_total, &h.pings, &h.echoes, &h.far, &h.cmd_rx,
+                           &h.cmd_expected) == 10) {
+                    h.has = true;
+                    health_rx = now;
+                    stats_version++;
+                }
+                continue;
+            }
+            if (!strncmp(buf, "ROBU3Q ", 7)) {   // ping answered
+                unsigned id = 0;
+                if (sscanf(buf, "ROBU3Q %u", &id) == 1 && id == ping_id && ping_sent) {
+                    health.rtt_ms = (SDL_GetPerformanceCounter() - ping_sent) * 1000.0 / SDL_GetPerformanceFrequency();
+                    rtt_at = now;
+                    ping_sent = 0;
+                    stats_version++;
+                }
+                continue;
+            }
+            int cam = 0, stalled = 0;
+            double wl = -1, wr = -1;
+            unsigned ts = 0;
+            long el = -1, er = -1;
+            int got = sscanf(buf, "ROBU3T %d %d %d %lf %d %lf %lf %u %ld %ld %d", &robu_dir, &robu_left,
+                             &robu_right, &robu_dist, &cam, &wl, &wr, &ts, &el, &er, &stalled);
             if (got >= 4) {
                 last_telemetry = now;
-                robu_cam = got == 5 ? cam : 0;
+                robu_cam = got >= 5 ? cam : 0;
+                wheel_left = got >= 7 ? wl : -1;
+                wheel_right = got >= 7 ? wr : -1;
+                wheel_scale = std::max(wheel_scale, 1.2 * std::max(wl, wr));
+                if (got == 11) {   // newer RCBot3: numbered, odometer, stall
+                    if (!tseq_counting || ts <= tseq_newest) {   // first, or RCBot3 restarted
+                        tseq_first = ts;
+                        tseq_rx = 0;
+                        tseq_counting = true;
+                        tseq_window = now;
+                    }
+                    tseq_rx++;
+                    tseq_newest = ts;
+                    if (health.stalled != stalled || health.edges_l != el || health.edges_r != er) stats_version++;
+                    health.edges_l = el;
+                    health.edges_r = er;
+                    health.stalled = stalled;
+                }
             }
         }
         bool link = last_telemetry && now - last_telemetry < LINK_TIMEOUT_MS;
+        // loss from ROBU: telemetry received against its numbers, each second
+        if (tseq_counting && now - tseq_window >= 1000) {
+            health.down_rx = tseq_rx;
+            health.down_expected = tseq_newest + 1 - tseq_first;
+            tseq_first = tseq_newest + 1;
+            tseq_rx = 0;
+            tseq_window = now;
+            stats_version++;
+        }
+        if (!link) {
+            tseq_counting = false;
+            health.down_expected = 0;
+            health.stalled = 0;
+        }
+        if (health.has && now - health_rx > SYSTEM_STALE_MS) { health.has = false; stats_version++; }
+        if (health.rtt_ms >= 0 && now - rtt_at > 3 * PING_MS) { health.rtt_ms = -1; stats_version++; }
+        // round-trip delay: a ping each second, answered by RCBot3 at once
+        if (!restarting && !robu_off && now - last_ping >= PING_MS) {
+            last_ping = now;
+            char msg[32];
+            int n = snprintf(msg, sizeof(msg), "ROBU3P %u", ++ping_id);
+            ping_sent = SDL_GetPerformanceCounter();
+            send(sock, msg, n, 0);
+        }
 
         // newest video frame, with the newest detections drawn on it
         bool new_frame = false;
@@ -659,32 +1559,67 @@ int main(int argc, char** argv) {
             cv::Mat frame;
             if (video.latest(frame, shown)) {
                 new_frame = true;
+                video_waiting = false;
                 char info[96];
+                frame_w = frame.cols;
+                frame_h = frame.rows;
+                video_found.clear();
                 if (detecting && detection.enabled) {
-                    std::vector<Detection> found;
                     double ms;
                     {
                         std::lock_guard<std::mutex> lock(detection.mutex);
-                        found = detection.found;
+                        video_found = detection.found;
                         ms = detection.ms;
                     }
-                    draw_detections(frame, found);
-                    snprintf(info, sizeof(info), "video %.0f fps   detection %.0f ms   %zu objects",
-                             video.fps(), ms, found.size());
+                    snprintf(info, sizeof(info), "video %.0f fps    detection %.0f ms    %zu objects",
+                             video.fps(), ms, video_found.size());
                 } else {
                     snprintf(info, sizeof(info), "video %.0f fps%s", video.fps(),
-                             detecting ? "   detection off" : "");
+                             detecting ? "    detection off" : "");
                 }
-                label(frame, info, 6, frame.rows - 8);
+                video_info = info;   // drawn at the top, over the video
                 upload(frame);
+                // camera health: brightness and motion from an 80 x 60 grey copy (~0.1 ms)
+                cv::Mat small, grey;
+                cv::resize(frame, small, cv::Size(80, 60), 0, 0, cv::INTER_AREA);
+                cv::cvtColor(small, grey, cv::COLOR_BGR2GRAY);
+                double light = cv::mean(grey)[0] / 255;
+                double motion = -1;
+                if (small_prev.size() == grey.size()) {
+                    cv::Mat d;
+                    cv::absdiff(grey, small_prev, d);
+                    motion = cv::mean(d)[0] / 255;
+                }
+                small_prev = grey;
+                // smoothed, so the panel does not flicker
+                health.light = health.light < 0 ? light : 0.9 * health.light + 0.1 * light;
+                if (motion >= 0) health.motion = health.motion < 0 ? motion : 0.8 * health.motion + 0.2 * motion;
             }
         }
         // redraw only when something shown changed (idle redraws cost ~25% of a core)
-        char shown_now[160];
-        snprintf(shown_now, sizeof(shown_now), "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+        bool sys_ok = sys_rx && now - sys_rx < SYSTEM_STALE_MS;
+        // camera: fps and frames dropped, each second
+        health.cam_on = show_video && camera && !video_waiting;
+        if (now - cam_window >= 1000) {
+            uint64_t sk = show_video ? video.skipped() : 0;
+            health.drops_s = cam_window && sk >= skipped_before ? (sk - skipped_before) * 1000.0 / (now - cam_window) : 0;
+            health.fps = show_video ? video.fps() : 0;
+            skipped_before = sk;
+            cam_window = now;
+            stats_version++;
+        }
+        if (!health.cam_on) { health.light = -1; health.motion = -1; small_prev.release(); }
+        char shown_now[320];
+        snprintf(shown_now, sizeof(shown_now), "%u %d %d %d %d %d %d %d %d %x %d %d "
+                 "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+                 stats_on ? stats_version : 0u, (int)help_shown, (int)stats_on, (int)sys_ok, (int)lround(sys.cpu), (int)sys.ram_used,
+                 (int)lround(sys.temp * 10), sys.wifi_dbm, (int)(sys.uptime / 60), sys.throttled,
+                 restarting ? (int)restart->state : robu_off ? 99 : 0,
+                 restart_armed ? (armed_shutdown ? 2 : 1) : (triggers_since && !triggers_fired && !restarting && !robu_off) ? 3 : 0,
                  dir, speed, drive_speed, (int)held.empty(), stick_dir != 0, balance, (int)link,
                  link ? (int)robu_dist : -2, robu_dir, robu_left, robu_right, ipan, itilt,
-                 (int)camera, robu_cam, pad.gc != nullptr, (int)show_video);
+                 (int)camera, robu_cam, pad.gc != nullptr, (int)show_video,
+                 link ? (int)lround(wheel_left * 10) : -9, link ? (int)lround(wheel_right * 10) : -9);
         bool changed = exposed || strcmp(shown_now, last_shown) != 0;
         if (!new_frame && (now - last_render < RENDER_MS || (!changed && now - last_render < REDRAW_MS)))
             continue;
@@ -695,7 +1630,7 @@ int main(int argc, char** argv) {
         // window title carries the text
         char bal[24];
         if (balance == 0) snprintf(bal, sizeof(bal), "equal");
-        else snprintf(bal, sizeof(bal), "%s x%.2f", balance > 0 ? "left" : "right", pow(1.1, std::abs(balance)));
+        else snprintf(bal, sizeof(bal), "%s x%.2f", balance > 0 ? "left" : "right", pow(BALANCE_STEP, std::abs(balance)));
         const char* cam_text = !camera || !link ? "" : robu_cam == 1 ? "  camera on"
                                : robu_cam == 2 ? "  camera NOT running on ROBU" : "  camera off";
         bool stick_driving = held.empty() && stick_dir;
@@ -703,7 +1638,18 @@ int main(int argc, char** argv) {
         if (stick_driving) snprintf(spd, sizeof(spd), "%d of %d", drive_speed, speed);
         else snprintf(spd, sizeof(spd), "%d", speed);
         char title[200];
-        if (!link)
+        if (restarting)
+            snprintf(title, sizeof(title), "ROBU remote - %s ROBU: %s",
+                     restart->action == Restart::POWER_OFF ? "shutting down" : "restarting",
+                     Restart::text(restart->state));
+        else if (robu_off)
+            snprintf(title, sizeof(title), "ROBU remote - ROBU is shut down (F1 / Start twice reconnects once it is on)");
+        else if (triggers_since && !triggers_fired)
+            snprintf(title, sizeof(title), "ROBU remote - keep holding LT + RT to SHUT DOWN ROBU");
+        else if (restart_armed)
+            snprintf(title, sizeof(title), armed_shutdown ? "ROBU remote - press F2 again to SHUT DOWN ROBU"
+                                                          : "ROBU remote - press F1 / Start again to restart ROBU");
+        else if (!link)
             snprintf(title, sizeof(title), "ROBU remote - no reply from %s - speed %s, balance %s",
                      host, spd, bal);
         else
@@ -717,12 +1663,76 @@ int main(int argc, char** argv) {
             strcpy(last_title, title);
         }
 
-        // drawing: video, then the panel: direction pad with link light, speed bar,
-        // balance bar, obstacle distance bar, camera box, gamepad light
+        // drawing in window coordinates, at the display's pixel density (2 on a Retina
+        // screen): video with its overlays, then the panel: direction pad with link light,
+        // speed bar, balance bar, obstacle distance bar, camera box, gamepad light, labels
+        int out_w = 0, out_h = 0, lw = 0, lh = 0;
+        SDL_GetRendererOutputSize(ren, &out_w, &out_h);
+        SDL_GetWindowSize(win, &lw, &lh);
+        double k = lw > 0 && out_w > 0 ? std::max(1.0, std::min(3.0, (double)out_w / lw)) : 1.0;
+        SDL_RenderSetScale(ren, (float)k, (float)k);
+        char kk[16];
+        snprintf(kk, sizeof(kk), "%.2f|", k);
         fill(ren, 0, 0, win_w, win_h, 248, 249, 250);
-        if (show_video && tex) {
-            SDL_Rect dst = {0, 0, VIDEO_W, VIDEO_H};
-            SDL_RenderCopy(ren, tex, nullptr, &dst);
+        if (show_video) {
+            if (tex && !video_waiting) {
+                SDL_Rect dst = {0, 0, vid_w, vid_h};
+                SDL_RenderCopy(ren, tex, nullptr, &dst);
+                // detection boxes and labels, drawn here so the labels are sharp at any size
+                double sx = (double)vid_w / std::max(1, frame_w), sy = (double)vid_h / std::max(1, frame_h);
+                for (const Detection& d : video_found) {
+                    int x = (int)lround(d.box.x * sx), y = (int)lround(d.box.y * sy);
+                    int w = (int)lround(d.box.width * sx), h = (int)lround(d.box.height * sy);
+                    for (int t = 0; t < 2; t++) {
+                        SDL_SetRenderDrawColor(ren, 40, 210, 90, 255);
+                        SDL_Rect r = {x + t, y + t, w - 2 * t, h - 2 * t};
+                        SDL_RenderDrawRect(ren, &r);
+                    }
+                    char name[48];
+                    snprintf(name, sizeof(name), "%s  %.0f%%", VOC_CLASSES[d.voc], d.score * 100);
+                    Canvas c;
+                    c.reset(1, 1, k, cv::Scalar(90, 210, 40), false);
+                    int tw = (int)ceil(c.width(name, 13, true)) + 10;
+                    c.reset(tw, 19, k, cv::Scalar(90, 210, 40), false);
+                    c.text(name, 5, 14, 13, cv::Scalar(20, 30, 20), true);
+                    SDL_Texture* lt = to_texture(ren, nullptr, c.m);
+                    if (lt) {
+                        SDL_Rect r = {x, std::max(0, y - 19), tw, 19};
+                        SDL_RenderCopy(ren, lt, nullptr, &r);
+                        SDL_DestroyTexture(lt);
+                    }
+                }
+                if (!video_info.empty()) {   // fps and detection time, top left
+                    if (info_t.stale(kk + video_info)) {
+                        info_t.c.reset(1, 1, k, cv::Scalar(255, 255, 255, 0), true);
+                        int tw = (int)ceil(info_t.c.width(video_info, 12)) + 16;
+                        info_t.c.reset(tw, 22, k, cv::Scalar(20, 18, 16, 140), true);
+                        info_t.c.text(video_info, 8, 15, 12, cv::Scalar(255, 255, 255, 255));
+                        info_t.upload(ren);
+                    }
+                    info_t.draw(ren, 8, 8, info_t.c.m.cols / k, 22);
+                }
+            } else {   // dark until the first frame
+                fill(ren, 0, 0, vid_w, vid_h, 33, 37, 41);
+                if (waiting_t.stale(kk)) {
+                    waiting_t.c.reset(300, 30, k, cv::Scalar(41, 37, 33), false);
+                    waiting_t.c.text("Waiting for ROBU's camera...", 0, 20, 17, cv::Scalar(200, 200, 200));
+                    waiting_t.upload(ren);
+                }
+                waiting_t.draw(ren, vid_w / 2 - 110, vid_h / 2 - 15, 300, 30);
+            }
+            // telemetry and wheel speeds over the bottom of the video, translucent
+            char hk[160];
+            snprintf(hk, sizeof(hk), "%s%d %d %d %d %d %d %d %d %d", kk, health.stalled, vid_w, (int)link, robu_dir,
+                     robu_left, robu_right, (int)lround(robu_dist), link ? (int)lround(wheel_left * 10) : -9,
+                     link ? (int)lround(wheel_right * 10) : -9);
+            if (hud_t.stale(std::string(hk) + " " + std::to_string((int)wheel_scale))) {
+                hud_t.c.reset(vid_w, HUD_H, k, cv::Scalar(0, 0, 0, 0), true);
+                draw_hud(hud_t.c, vid_w, link, robu_dir, robu_left, robu_right, robu_dist,
+                         link ? wheel_left : -1, link ? wheel_right : -1, wheel_scale, link ? health.stalled : 0);
+                hud_t.upload(ren);
+            }
+            hud_t.draw(ren, 0, vid_h - HUD_H, vid_w, HUD_H);
         }
         triangle(ren, ox + 110, 40, ox + 75, 95, ox + 145, 95, dir == 1);     // forward
         triangle(ren, ox + 110, 260, ox + 75, 205, ox + 145, 205, dir == 4);  // backward
@@ -738,8 +1748,9 @@ int main(int argc, char** argv) {
         }
         fill(ren, ox + 240, 70, 190, 16, 222, 226, 230);            // balance: left of centre = left wheel
         fill(ren, ox + 334, 66, 2, 24, 134, 142, 150);
-        if (balance > 0) fill(ren, ox + 335 - balance * 9, 70, balance * 9, 16, 232, 89, 12);
-        if (balance < 0) fill(ren, ox + 335, 70, -balance * 9, 16, 166, 118, 10);
+        int bal_w = std::abs(balance) * 94 / MAX_BALANCE;           // half the bar at the limit
+        if (balance > 0) fill(ren, ox + 335 - bal_w, 70, bal_w, 16, 232, 89, 12);
+        if (balance < 0) fill(ren, ox + 335, 70, bal_w, 16, 166, 118, 10);
         fill(ren, ox + 240, 110, 190, 16, 222, 226, 230);           // obstacle distance, 0-200 cm
         if (link && robu_dist >= 0) {
             int w = (int)std::min(190.0, robu_dist / 200.0 * 190);
@@ -755,13 +1766,66 @@ int main(int argc, char** argv) {
         }
         // gamepad light: blue connected, grey none
         fill(ren, ox + 20, 276, 10, 10, pad.gc ? 28 : 206, pad.gc ? 126 : 212, pad.gc ? 214 : 218);
+
+        // labels for the bars, the lights and the Help button
+        {
+            std::string obstacle = !link ? "--" : robu_dist < 0 ? "none" : std::to_string((int)lround(robu_dist)) + " cm";
+            std::string pk = std::string(kk) + spd + "|" + bal + "|" + obstacle + "|" + std::to_string(ipan) + "|" +
+                             std::to_string(itilt) + "|" + std::to_string(pad.gc != nullptr) + std::to_string((int)link);
+            if (panel_t.stale(pk)) {
+                panel_t.c.reset(PANEL_W, WHEELS_Y, k, with_alpha(INK, 0), true);
+                draw_panel_text(panel_t.c, spd, bal, obstacle, ipan, itilt, pad.gc != nullptr, link);
+                panel_t.upload(ren);
+            }
+            panel_t.draw(ren, ox, 0, PANEL_W, WHEELS_Y);
+            if (help_btn_t.stale(kk)) {
+                Canvas& b = help_btn_t.c;
+                b.reset(HELP_BTN_W, HELP_BTN_H, k, BLUE, false);
+                b.text("Help", (HELP_BTN_W - b.width("Help", 13, true)) / 2, 15.5, 13, cv::Scalar(255, 255, 255), true);
+                help_btn_t.upload(ren);
+            }
+            help_btn_t.draw(ren, ox + HELP_BTN_X, HELP_BTN_Y, HELP_BTN_W, HELP_BTN_H);
+        }
+
+        // wheel speeds below the controls when there is no video to draw them on
+        if (!show_video) {
+            char wk[64];
+            snprintf(wk, sizeof(wk), "%s%d %d %d %d", kk, (int)link, link ? (int)lround(wheel_left * 10) : -9,
+                     link ? (int)lround(wheel_right * 10) : -9, (int)wheel_scale);
+            if (wheels_t.stale(wk)) {
+                wheels_t.c.reset(PANEL_W, WHEELS_H, k, cv::Scalar(250, 249, 248), false);
+                draw_wheels(wheels_t.c, link, wheel_left, wheel_right, wheel_scale);
+                wheels_t.upload(ren);
+            }
+            wheels_t.draw(ren, ox, WHEELS_Y, PANEL_W, WHEELS_H);
+        }
+        if (stats_on) {   // ROBU's Pi, the link, the sensors
+            char sk[64];
+            snprintf(sk, sizeof(sk), "%s%u %d %d", kk, stats_version, (int)(link && sys_ok), (int)link);
+            if (stats_t.stale(sk)) {
+                stats_t.c.reset(PANEL_W, STATS_H, k, cv::Scalar(250, 249, 248), false);
+                draw_stats(stats_t.c, link && sys_ok, sys, health, link);
+                stats_t.upload(ren);
+            }
+            stats_t.draw(ren, ox, WHEELS_Y + (show_video ? 0 : WHEELS_H), PANEL_W, STATS_H);
+        }
+        if (help_shown) {   // over everything; drawn again only when the window changes
+            char hk[48];
+            snprintf(hk, sizeof(hk), "%s%dx%d", kk, win_w, win_h);
+            if (help_t.stale(hk)) {
+                help_t.c.reset(win_w, win_h, k, cv::Scalar(0, 0, 0, 0), true);
+                draw_help(help_t.c, win_w, win_h);
+                help_t.upload(ren);
+            }
+            help_t.draw(ren, 0, 0, win_w, win_h);
+        }
         SDL_RenderPresent(ren);
     }
 
     // stop ROBU at once (and quit RCBot3 on Esc, or always if this remote started it)
     // rather than waiting for its watchdog; camera 0 tells RCBot3 to stop streaming
     if (own_rcbot3) quit_robu = true;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < (robu_off ? 0 : 3); i++) {
         char msg[80];
         int n = snprintf(msg, sizeof(msg), "ROBU3 %u 0 %d %d %d %d %d 0", ++seq, speed, balance,
                          (int)lround(pan), (int)lround(tilt), quit_robu ? 1 : 0);
@@ -771,6 +1835,8 @@ int main(int argc, char** argv) {
     detection.stop();
     video.stop();
     if (tex) SDL_DestroyTexture(tex);
+    for (CachedTexture* t : {&hud_t, &stats_t, &help_t, &help_btn_t, &wheels_t, &panel_t, &info_t, &waiting_t})
+        t->destroy();
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     SDL_Quit();

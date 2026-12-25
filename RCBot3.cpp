@@ -12,7 +12,8 @@
 //  * Ramping: motor power climbs to the set speed instead of jumping, and drops
 //    before a stop or a change of direction. This keeps starts smooth and avoids the
 //    current surges that pull the battery down.
-//  * ROBU sends back its state and the ultrasonic distance 5 times a second.
+//  * ROBU sends back its state, the ultrasonic distance and both wheel speeds (from the
+//    encoders, counted by interrupts) 10 times a second.
 //  * Low latency: nothing slow runs in the control loop. The ultrasonic sensor is read on
 //    its own thread (a reading can take up to 60 ms), and the camera servos are set by
 //    writing the PCA9685's registers over I2C (about 0.3 ms) instead of calling servo.py
@@ -22,7 +23,7 @@
 //    rc_remote3 has started server.exe (object detection). The camera stops when the
 //    remote turns it off, quits, or has been silent for CAMERA_LINK_MS.
 //
-//   Controller:   make RC_REMOTE3 && ./rc_remote3.exe [host] [port]
+//   Controller:   make REMOTE && ./rc_remote3.exe [host] [port]
 //                 Answer y to "Connect with ROBU?": it starts RCBot3 here over ssh
 //                 (nohup ./RCBot3.exe <port>, log in /tmp/rcbot3.log), building it if needed.
 //   By hand:      make RCBOT3 && ./RCBot3.exe [port]          (default port 9100)
@@ -31,11 +32,32 @@
 // Packets (text, one per datagram):
 //   remote -> ROBU   "ROBU3 <seq> <dir> <speed> <balance> <pan> <tilt> <quit> [<camera>]"
 //                    dir 0 stop, 1 forward, 2 left, 3 right, 4 backward; speed = PWM 0-1024;
-//                    balance as GOPI::wheel_balance (+n: left wheel 1.1^n x right, -n: right);
+//                    balance as GOPI::wheel_balance (+n: left wheel 1.05^n x right, -n: right);
 //                    pan/tilt servo angles 0-180 (pan: larger = ROBU's left; tilt: larger = down);
 //                    quit 1 = stop and exit RCBot3; camera 1 = stream video to the remote
-//   ROBU -> remote   "ROBU3T <dir> <pwm_left> <pwm_right> <distance_cm> <camera>"
-//                    distance -1 = no echo; camera 0 off, 1 streaming, 2 asked for but not running
+//   ROBU -> remote   "ROBU3T <dir> <pwm_left> <pwm_right> <distance_cm> <camera> <speed_left> <speed_right>
+//                    <tseq> <edges_left> <edges_right> <stalled>"
+//                    distance -1 = no echo; camera 0 off, 1 streaming, 2 asked for but not running;
+//                    wheel speeds from the encoders (wheel_speed_now: get_speed's units);
+//                    tseq numbers the telemetry (the remote counts the loss from ROBU);
+//                    edges: encoder edges since RCBot3 started (odometer); stalled: bit 1 left,
+//                    bit 2 right: powered but no encoder edge for STALL_MS (stuck, or the
+//                    encoder disc is not passing through its sensor)
+//   ROBU -> remote   "ROBU3S <cpu_pct> <load1> <ram_used_mb> <ram_total_mb> <temp_c> <throttled>
+//                    <wifi_dbm> <wifi_link> <uptime_s> <wifi_mbps> <tx_kbps> <rx_kbps> <ip> <ssid>"
+//                    once a second: ROBU's Pi (system panel). throttled = the firmware's
+//                    get_throttled bits in hex (0x1 under-voltage now, 0x4 throttled now, 0x10000
+//                    under-voltage since boot, ...); wifi_dbm 0 = unknown; wifi_mbps the Wi-Fi
+//                    link's bit rate (0 unknown); tx/rx_kbps wlan0's traffic over the last second;
+//                    ip wlan0's address ("-" none); ssid the network's name, the rest of the line
+//   ROBU -> remote   "ROBU3H <arm_mhz> <arm_max_mhz> <core_v> <sd_used_gb> <sd_total_gb> <pings>
+//                    <echoes> <far> <cmd_rx> <cmd_expected>" once a second: health. arm_mhz the
+//                    clock the firmware really runs (it halves it on under-voltage, which Linux's
+//                    cpufreq does not show), arm_max_mhz the clock asked for; ultrasound pings
+//                    sent, echoes heard and echoes too long (out of range) since the last
+//                    ROBU3H; command packets received and expected (from their numbers) since
+//                    then: the loss toward ROBU
+//   remote -> ROBU   "ROBU3P <id>"  ping: answered at once with "ROBU3Q <id>" (round-trip delay)
 
 #include <iostream>
 #include <cstdio>
@@ -49,10 +71,17 @@
 #include <sys/wait.h>
 #include <sys/prctl.h>
 #include <sys/ioctl.h>
+#include <sys/statvfs.h>
+#include <stdint.h>
+#include <net/if.h>
+#include <linux/wireless.h>
 #include <linux/i2c-dev.h>
 #include <atomic>
 #include <cmath>
+#include <ctime>
+#include <algorithm>
 #include <thread>
+#include <mutex>
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <netinet/in.h>
@@ -66,11 +95,13 @@ using namespace std;
 static const int DEFAULT_PORT  = 9100;
 static const int WATCHDOG_MS   = 300;    // stop when the remote has been silent this long
 static const int LOOP_MS       = 10;     // control loop period
-static const int TELEMETRY_MS  = 200;
+static const int TELEMETRY_MS  = 100;    // state, distance and wheel speeds to the remote
+static const int SYSTEM_MS     = 1000;
+static const int STALL_MS      = 800;    // a wheel powered this long without an encoder edge: stalled   // ROBU's Pi: CPU, RAM, temperature, power, Wi-Fi
 static const double PWM_MIN    = 300;    // below this the motors do not turn: ramps start and end here
 static const double RAMP_UP    = 3000;   // PWM units per second (300 -> 1024 in about 0.25 s)
 static const double RAMP_DOWN  = 8000;   // PWM units per second
-static const int MAX_BALANCE   = 10;
+static const int MAX_BALANCE   = WHEEL_BALANCE_MAX;
 static const double CAMERA_SMOOTH_S = 0.08;   // camera glides toward the remote's angles with this time
                                               // constant: late or bunched Wi-Fi packets and 1-degree steps
                                               // then give smooth motion instead of stop-and-go
@@ -80,6 +111,134 @@ static const int CAMERA_LINK_MS  = 3000; // camera off when the remote has been 
 static const int CAMERA_RETRY_MS = 5000; // if client.exe dies while wanted, start it again after this
 
 static volatile bool stop_requested = false;
+
+// ---- ROBU's Pi, for the remote's system panel: read on their own thread (file reads only,
+// a few times a second at most), so they never hold up the control loop ----
+struct SystemInfo {
+	double cpu_pct = 0, load1 = 0, temp_c = 0, ram_used_mb = 0, ram_total_mb = 0, uptime_s = 0;
+	unsigned throttled = 0;
+	int wifi_dbm = 0, wifi_link = 0;
+	double wifi_mbps = 0, tx_kbps = 0, rx_kbps = 0;
+	double arm_mhz = 0, arm_max_mhz = 0, core_v = 0, sd_used_gb = 0, sd_total_gb = 0;
+	char ip[INET_ADDRSTRLEN] = "-";
+	char ssid[IW_ESSID_MAX_SIZE + 1] = "";
+};
+// the previous reading, for CPU use and Wi-Fi traffic since then
+struct SystemPrev {
+	unsigned long long busy = 0, total = 0, rx = 0, tx = 0;
+	double t = 0;
+};
+static bool read_file(const char* path, char* buf, size_t len)
+{
+	FILE* f = fopen(path, "r");
+	if (!f) return false;
+	size_t n = fread(buf, 1, len - 1, f);
+	fclose(f);
+	buf[n] = 0;
+	return n > 0;
+}
+// wlan0's link bit rate, address and network name: ioctls, no program to start
+static void read_wifi(SystemInfo& s)
+{
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0) return;
+	struct iwreq w;
+	memset(&w, 0, sizeof(w));
+	strncpy(w.ifr_name, "wlan0", IFNAMSIZ - 1);
+	if (ioctl(fd, SIOCGIWRATE, &w) == 0) s.wifi_mbps = w.u.bitrate.value / 1e6;
+	memset(&w, 0, sizeof(w));
+	strncpy(w.ifr_name, "wlan0", IFNAMSIZ - 1);
+	char essid[IW_ESSID_MAX_SIZE + 1] = "";
+	w.u.essid.pointer = essid;
+	w.u.essid.length = IW_ESSID_MAX_SIZE;
+	if (ioctl(fd, SIOCGIWESSID, &w) == 0) {
+		size_t n = 0;
+		for (size_t i = 0; essid[i] && n < sizeof(s.ssid) - 1; i++)
+			s.ssid[n++] = (essid[i] >= 32 && essid[i] < 127) ? essid[i] : '?';
+		s.ssid[n] = 0;
+	}
+	struct ifreq r;
+	memset(&r, 0, sizeof(r));
+	strncpy(r.ifr_name, "wlan0", IFNAMSIZ - 1);
+	if (ioctl(fd, SIOCGIFADDR, &r) == 0)
+		inet_ntop(AF_INET, &((struct sockaddr_in*)&r.ifr_addr)->sin_addr, s.ip, sizeof(s.ip));
+	close(fd);
+}
+// a firmware mailbox property (as vcgencmd asks): tag with one id in, its value out
+static bool firmware_value(uint32_t tag, uint32_t id, uint32_t& value)
+{
+	int fd = open("/dev/vcio", O_RDONLY);
+	if (fd < 0) return false;
+	uint32_t p[8] __attribute__((aligned(16))) = {8 * 4, 0, tag, 8, 0, id, 0, 0};
+	int r = ioctl(fd, _IOWR(100, 0, char*), p);
+	close(fd);
+	if (r < 0 || p[1] != 0x80000000) return false;
+	value = p[6];
+	return true;
+}
+static void read_system(SystemInfo& s, SystemPrev& prev)
+{
+	unsigned long long& prev_busy = prev.busy;
+	unsigned long long& prev_total = prev.total;
+	char buf[2048];
+	unsigned long long u, ni, sy, id, io, irq, sirq, st;
+	if (read_file("/proc/stat", buf, sizeof(buf)) &&
+	    sscanf(buf, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &u, &ni, &sy, &id, &io, &irq, &sirq, &st) == 8) {
+		unsigned long long busy = u + ni + sy + irq + sirq + st, total = busy + id + io;
+		if (total > prev_total) s.cpu_pct = 100.0 * (busy - prev_busy) / (total - prev_total);
+		prev_busy = busy;
+		prev_total = total;
+	}
+	if (read_file("/proc/loadavg", buf, sizeof(buf))) sscanf(buf, "%lf", &s.load1);
+	if (read_file("/proc/meminfo", buf, sizeof(buf))) {
+		const char* t = strstr(buf, "MemTotal:");
+		const char* a = strstr(buf, "MemAvailable:");
+		long total_kb = 0, avail_kb = 0;
+		if (t) sscanf(t, "MemTotal: %ld", &total_kb);
+		if (a) sscanf(a, "MemAvailable: %ld", &avail_kb);
+		s.ram_total_mb = total_kb / 1024.0;
+		s.ram_used_mb = (total_kb - avail_kb) / 1024.0;
+	}
+	if (read_file("/sys/class/thermal/thermal_zone0/temp", buf, sizeof(buf))) s.temp_c = atoi(buf) / 1000.0;
+	if (read_file("/sys/devices/platform/soc/soc:firmware/get_throttled", buf, sizeof(buf)))
+		s.throttled = (unsigned)strtoul(buf, NULL, 16);
+	if (read_file("/proc/net/wireless", buf, sizeof(buf))) {
+		const char* w = strstr(buf, "wlan0:");
+		float link = 0, level = 0;
+		if (w && sscanf(w, "wlan0: %*s %f %f", &link, &level) == 2) {
+			s.wifi_link = (int)link;
+			s.wifi_dbm = (int)level;
+		}
+	}
+	if (read_file("/proc/uptime", buf, sizeof(buf))) sscanf(buf, "%lf", &s.uptime_s);
+	// wlan0's traffic: bytes received and sent, as rates since the last reading
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	double t = ts.tv_sec + ts.tv_nsec * 1e-9;
+	if (read_file("/proc/net/dev", buf, sizeof(buf))) {
+		const char* w = strstr(buf, "wlan0:");
+		unsigned long long rx = 0, tx = 0;
+		if (w && sscanf(w, "wlan0: %llu %*u %*u %*u %*u %*u %*u %*u %llu", &rx, &tx) == 2) {
+			if (prev.t > 0 && t > prev.t && rx >= prev.rx && tx >= prev.tx) {
+				s.rx_kbps = (rx - prev.rx) * 8 / 1000.0 / (t - prev.t);
+				s.tx_kbps = (tx - prev.tx) * 8 / 1000.0 / (t - prev.t);
+			}
+			prev.rx = rx;
+			prev.tx = tx;
+			prev.t = t;
+		}
+	}
+	read_wifi(s);
+	uint32_t v;
+	if (firmware_value(0x00030047, 3, v)) s.arm_mhz = v / 1e6;       // ARM clock, measured
+	if (firmware_value(0x00030002, 3, v)) s.arm_max_mhz = v / 1e6;   // ARM clock, asked for
+	if (firmware_value(0x00030003, 1, v)) s.core_v = v / 1e6;        // core voltage, uV
+	struct statvfs fs;
+	if (statvfs("/", &fs) == 0) {
+		s.sd_total_gb = fs.f_blocks * (double)fs.f_frsize / 1e9;
+		s.sd_used_gb = (fs.f_blocks - fs.f_bavail) * (double)fs.f_frsize / 1e9;
+	}
+}
 
 // Wi-Fi power saving holds incoming packets and delivers them in bursts (measured: up to
 // ~50 ms late): commands arrive unevenly. Off while RCBot3 runs; restored when it quits.
@@ -142,7 +301,8 @@ private:
 	}
 };
 
-// HC-SR04 distance in cm, with timeouts so a missing echo cannot hang the loop. -1 = no echo.
+// HC-SR04 distance in cm, with timeouts so a missing echo cannot hang the loop. -1 = no echo,
+// -2 = an echo too long (nothing within range)
 static double read_distance_cm()
 {
 	digitalWrite(TRIG, 0);
@@ -155,7 +315,7 @@ static double read_distance_cm()
 		if (micros() - t0 > 30000) return -1;
 	unsigned int start = micros();
 	while (digitalRead(ECHO) == 1)
-		if (micros() - start > 30000) return -1;
+		if (micros() - start > 30000) return -2;
 	return (micros() - start) * 0.01715;   // speed of sound, there and back
 }
 
@@ -257,9 +417,27 @@ int main(int argc, char** argv)
 
 	// ultrasonic sensor on its own thread, so a slow echo never holds up the control loop
 	std::atomic<int> distance_mm(-1);   // int: atomic<double> needs libatomic on the Pi
+	std::mutex system_mutex;
+	SystemInfo system_info;
+	std::thread system_reader([&] {
+		SystemPrev prev;
+		while (!stop_requested) {
+			SystemInfo s;
+			read_system(s, prev);
+			{
+				std::lock_guard<std::mutex> lock(system_mutex);
+				system_info = s;
+			}
+			for (int i = 0; i < SYSTEM_MS / 50 && !stop_requested; i++) delay(50);
+		}
+	});
+	std::atomic<unsigned> sonar_pings(0), sonar_echoes(0), sonar_far(0);   // for ROBU3H
 	std::thread sensor([&] {
 		while (!stop_requested) {
 			double d = read_distance_cm();
+			sonar_pings++;
+			if (d != -1) sonar_echoes++;
+			if (d == -2) sonar_far++;
 			distance_mm = d < 0 ? -1 : (int)(d * 10);
 			delay(100);
 		}
@@ -281,7 +459,15 @@ int main(int argc, char** argv)
 	// what the motors are doing
 	int cur_dir = 0;
 	double cur_pwm = 0;
-	unsigned int last_tick = millis(), last_telemetry = 0;
+	unsigned int last_tick = millis(), last_telemetry = 0, last_system = 0;
+	// health: command packets received / expected, telemetry numbering, ultrasound counts
+	unsigned int cmd_rx = 0, cmd_first = 0, cmd_newest = 0, tseq = 0;
+	bool cmd_counting = false;
+	unsigned int prev_pings = 0, prev_echoes = 0, prev_far = 0;
+	// stall: a wheel powered but without encoder edges
+	long stall_edges[2] = {-1, -1};
+	unsigned int stall_since[2] = {0, 0};
+	bool stalled[2] = {false, false};
 	// camera
 	bool want_camera = false;
 	unsigned int camera_started = 0;   // millis() of the last start, 0 = none since it was turned off
@@ -306,6 +492,12 @@ int main(int argc, char** argv)
 			                     (struct sockaddr*)&from, &flen);
 			if (n <= 0) break;
 			buf[n] = 0;
+			if (!strncmp(buf, "ROBU3P ", 7)) {   // ping: answer at once
+				char reply[64];
+				int len = snprintf(reply, sizeof(reply), "ROBU3Q %.40s", buf + 7);
+				sendto(sock, reply, len, 0, (struct sockaddr*)&from, flen);
+				continue;
+			}
 			unsigned int seq;
 			int dir, speed, balance, p, t, quit, cam = 0;
 			if (sscanf(buf, "ROBU3 %u %d %d %d %d %d %d %d", &seq, &dir, &speed, &balance, &p, &t,
@@ -315,6 +507,13 @@ int main(int argc, char** argv)
 			bool stale_link = now - last_rx > (unsigned)WATCHDOG_MS;
 			if (!new_peer && !stale_link && seq <= last_seq) continue;   // out of order
 			if (new_peer) cout << "Remote " << inet_ntoa(from.sin_addr) << " connected" << endl;
+			if (new_peer || stale_link || !cmd_counting) {   // count from here
+				cmd_rx = 0;
+				cmd_first = seq;
+				cmd_counting = true;
+			}
+			cmd_rx++;
+			cmd_newest = seq;
 			peer = from;
 			have_remote = true;
 			last_seq = seq;
@@ -412,17 +611,65 @@ int main(int argc, char** argv)
 		}
 		pi.set_power((int)cur_pwm);   // applies the wheel balance
 
+		// stall: a wheel powered (at least PWM_MIN) with no encoder edge for STALL_MS
+		{
+			long edges[2] = {encoder_edges(LEFT_ENCODER_PIN), encoder_edges(RIGHT_ENCODER_PIN)};
+			int pw[2];
+			pi.wheel_pwm((int)cur_pwm, pw[0], pw[1]);
+			for (int i = 0; i < 2; i++) {
+				bool powered = cur_dir != 0 && pw[i] >= PWM_MIN;
+				if (!powered || edges[i] != stall_edges[i]) {
+					stall_edges[i] = edges[i];
+					stall_since[i] = now;
+				}
+				bool st = powered && now - stall_since[i] >= (unsigned)STALL_MS;
+				if (st && !stalled[i]) cout << (i ? "Right" : "Left") << " wheel stalled (no encoder edges)" << endl;
+				stalled[i] = st;
+			}
+		}
+
 		// telemetry
+		if (have_remote && now - last_system >= (unsigned)SYSTEM_MS) {
+			last_system = now;
+			SystemInfo si;
+			{
+				std::lock_guard<std::mutex> lock(system_mutex);
+				si = system_info;
+			}
+			char msg[256];
+			int len = snprintf(msg, sizeof(msg), "ROBU3S %.0f %.2f %.0f %.0f %.1f 0x%x %d %d %.0f %.1f %.0f %.0f %s %s",
+			                   si.cpu_pct, si.load1, si.ram_used_mb, si.ram_total_mb, si.temp_c,
+			                   si.throttled, si.wifi_dbm, si.wifi_link, si.uptime_s, si.wifi_mbps,
+			                   si.tx_kbps, si.rx_kbps, si.ip, si.ssid);
+			len = std::min(len, (int)sizeof(msg) - 1);
+			sendto(sock, msg, len, 0, (struct sockaddr*)&peer, sizeof(peer));
+			// health
+			unsigned int pings = sonar_pings, echoes = sonar_echoes, far = sonar_far;
+			unsigned int expected = cmd_counting ? cmd_newest + 1 - cmd_first : 0;
+			len = snprintf(msg, sizeof(msg), "ROBU3H %.0f %.0f %.4f %.2f %.2f %u %u %u %u %u",
+			               si.arm_mhz, si.arm_max_mhz, si.core_v, si.sd_used_gb, si.sd_total_gb,
+			               pings - prev_pings, echoes - prev_echoes, far - prev_far, cmd_rx, expected);
+			sendto(sock, msg, len, 0, (struct sockaddr*)&peer, sizeof(peer));
+			prev_pings = pings;
+			prev_echoes = echoes;
+			prev_far = far;
+			if (cmd_counting) {   // the next window starts right after this one's newest packet
+				cmd_first = cmd_newest + 1;
+				cmd_rx = 0;
+			}
+		}
 		if (have_remote && now - last_telemetry >= (unsigned)TELEMETRY_MS) {
 			last_telemetry = now;
 			int mm = distance_mm;
 			double distance = mm < 0 ? -1 : mm / 10.0;
 			int l, r;
 			pi.wheel_pwm((int)cur_pwm, l, r);
-			char msg[64];
+			char msg[160];
 			int cam_state = camera_on ? 1 : want_camera ? 2 : 0;
-			int len = snprintf(msg, sizeof(msg), "ROBU3T %d %d %d %.0f %d", cur_dir, l, r, distance,
-			                   cam_state);
+			int len = snprintf(msg, sizeof(msg), "ROBU3T %d %d %d %.0f %d %.1f %.1f %u %ld %ld %d", cur_dir,
+			                   l, r, distance, cam_state, wheel_speed_now(LEFT_ENCODER_PIN),
+			                   wheel_speed_now(RIGHT_ENCODER_PIN), ++tseq, encoder_edges(LEFT_ENCODER_PIN),
+			                   encoder_edges(RIGHT_ENCODER_PIN), (stalled[0] ? 1 : 0) | (stalled[1] ? 2 : 0));
 			sendto(sock, msg, len, 0, (struct sockaddr*)&peer, sizeof(peer));
 		}
 	}
@@ -431,6 +678,7 @@ int main(int argc, char** argv)
 	pi.move_bot(10);
 	stop_requested = true;
 	sensor.join();
+	system_reader.join();
 	stop_camera();
 	pi.cleanGPIO();
 	close(sock);

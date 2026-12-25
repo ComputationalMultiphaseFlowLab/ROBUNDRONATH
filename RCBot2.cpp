@@ -250,7 +250,7 @@ void camera_keys(GOPI &pi, int code, int &pan, int &tilt)
 // Manual wheel balance: left arrow gives the left wheel 1.1x more power than the
 // right (again on each press), right arrow the other way. q resets it to equal.
 // Esc quits RCBot2.
-const int LEFT_ARROW = 13, RIGHT_ARROW = 14, MAX_BALANCE = 10;
+const int LEFT_ARROW = 13, RIGHT_ARROW = 14, MAX_BALANCE = WHEEL_BALANCE_MAX;
 // Up/down arrows change the speed in steps of SPEED_STEP between SPEED_MIN and SPEED_MAX.
 const int UP_ARROW = 15, DOWN_ARROW = 16;
 const int RESET_KEY = 10, ESC_KEY = 17;   // q, Esc
@@ -267,7 +267,7 @@ void print_balance(GOPI &pi, int power)
 		printf("Wheel balance: equal (PWM left %d, right %d)\n", left, right);
 	else
 		printf("Wheel balance: %s wheel = %.2f x %s (PWM left %d, right %d)\n",
-		       pi.wheel_balance > 0 ? "left" : "right", pow(1.1, n),
+		       pi.wheel_balance > 0 ? "left" : "right", pow(WHEEL_BALANCE_STEP, n),
 		       pi.wheel_balance > 0 ? "right" : "left", left, right);
 	fflush(stdout);
 }

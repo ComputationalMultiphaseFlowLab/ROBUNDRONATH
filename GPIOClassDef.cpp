@@ -2,6 +2,8 @@
 //#include <string>
 #include <iostream>
 #include <sstream>
+#include <fcntl.h>
+#include <unistd.h>
 #include "GPIOClass.h"
 #include <wiringPi.h>
 
@@ -15,6 +17,28 @@ GPIOClass::GPIOClass()
 GPIOClass::GPIOClass(string gnum)
 {
     this->gpionum = gnum;  //Instatiate GPIOClass object for GPIO pin number "gnum"
+}
+
+GPIOClass::~GPIOClass()
+{
+    close_value();
+}
+
+int GPIOClass::open_value()
+{
+    if (value_fd < 0) {
+        string path = "/sys/class/gpio/gpio" + this->gpionum + "/value";
+        value_fd = open(path.c_str(), O_RDWR);
+        last_val = -1;
+    }
+    return value_fd;
+}
+
+void GPIOClass::close_value()
+{
+    if (value_fd >= 0) close(value_fd);
+    value_fd = -1;
+    last_val = -1;
 }
 
 int GPIOClass::export_gpio()
@@ -33,6 +57,7 @@ int GPIOClass::export_gpio()
 
 int GPIOClass::unexport_gpio()
 {
+    close_value(); // the value file disappears with the pin
     string unexport_str = "/sys/class/gpio/unexport";
     ofstream unexportgpio(unexport_str.c_str()); //Open unexport file
     /*if (unexportgpio << 0){
@@ -57,41 +82,36 @@ int GPIOClass::setdir_gpio(string dir)
 
         setdirgpio << dir; //write direction to direction file
         setdirgpio.close(); // close direction file
+        last_val = -1; // setting the direction can change the value
         return 0;
+}
+
+int GPIOClass::setval_gpio(int val)
+{
+    val = val ? 1 : 0;
+    if (val == last_val) return 0; // already there: no write needed
+    if (open_value() < 0) return -1;
+    if (pwrite(value_fd, val ? "1" : "0", 1, 0) != 1) {
+        close_value(); // try a fresh open next time (pin re-exported, ...)
+        return -1;
+    }
+    last_val = val;
+    return 0;
 }
 
 int GPIOClass::setval_gpio(string val)
 {
-
-    string setval_str = "/sys/class/gpio/gpio" + this->gpionum + "/value";
-    ofstream setvalgpio(setval_str.c_str()); // open value file for gpio
-        /*if (setvalgpio << 0){
-            cout << " OPERATION FAILED: Unable to set the value of GPIO"<< this->gpionum <<" ."<< endl;
-            return -1;
-        }*/
-
-        setvalgpio << val ;//write value to value file
-        setvalgpio.close();// close value file
-        return 0;
+    return setval_gpio(val != "0" ? 1 : 0);
 }
 
 int GPIOClass::getval_gpio(string& val){
 
-    string getval_str = "/sys/class/gpio/gpio" + this->gpionum + "/value";
-    ifstream getvalgpio(getval_str.c_str());// open value file for gpio
-    /*if (getvalgpio < 0){
-        cout << " OPERATION FAILED: Unable to get value of GPIO"<< this->gpionum <<" ."<< endl;
-        return -1;
-    }*/
-
-    getvalgpio >> val ;  //read gpio value
-
-    if(val != "0")
-        val = "1";
-    else
+    char c = '0';
+    if (open_value() < 0 || pread(value_fd, &c, 1, 0) != 1) {
         val = "0";
-
-    getvalgpio.close(); //close the value file
+        return -1;
+    }
+    val = (c != '0') ? "1" : "0";
     return 0;
 }
 

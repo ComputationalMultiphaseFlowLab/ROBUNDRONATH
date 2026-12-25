@@ -5,8 +5,40 @@
 #include "GPIOClass.h"
 #include <Python.h>
 using namespace std;
+
+// Wheel encoder inputs (BCM; checked on the robot by turning each wheel by hand)
+const int LEFT_ENCODER_PIN = 5, RIGHT_ENCODER_PIN = 6;
+
+// Manual wheel balance: each step gives one wheel 5% more power than the other (compounding),
+// up to WHEEL_BALANCE_MAX steps (1.05^20 = 2.65x)
+const double WHEEL_BALANCE_STEP = 1.05;
+const int WHEEL_BALANCE_MAX = 20;
+
 /* Bot movement functions
  */
+
+// Camera pan/tilt servos on the Adafruit PCA9685 board (I2C address 0x40), written
+// directly over I2C: channel 14 pan (600-2500 us), channel 15 tilt (750-2250 us), with
+// Adafruit ServoKit's angle math, so angles mean exactly what they meant through
+// servo.py. A write takes about 1 ms (I2C at 100 kHz) instead of about 10 ms through
+// servo.py, and no Python interpreter is needed.
+class CameraHead
+{
+public:
+	bool open();                          // false: no I2C access (servo.py is used instead)
+	bool ok() const { return fd >= 0; }
+	void set(double pan, double tilt);    // jump straight there
+	void move(double pan, double tilt);   // like servo.py's moveservo: large jumps glide
+private:
+	int fd = -1;
+	double frequency = 50;
+	bool have_pos = false;
+	double pos_pan = 90, pos_tilt = 90;
+	int last_off[2] = {-1, -1};
+	int read_reg(unsigned char reg);
+	bool write_reg(unsigned char reg, unsigned char val);
+	void write_angle(int channel, double angle);
+};
 
 class GOPI
 {
@@ -19,16 +51,21 @@ private:
 	int echo = 24;
 	int trig = 23;
 	//variables for the speed encoder
-	const int lsp = 6;//lsp:left speed port 
-	const int rsp = 5;//lsp:left speed port
+	const int lsp = LEFT_ENCODER_PIN;    // left speed port
+	const int rsp = RIGHT_ENCODER_PIN;   // right speed port
 	//variables for servo control
-        PyObject* myModuleString;
-        PyObject* myModule;
-	PyObject* myFunction;
+	CameraHead head;          // direct I2C (normal case)
+        PyObject* myModuleString = NULL;
+        PyObject* myModule = NULL;
+	PyObject* myFunction = NULL;  // servo.py, only if direct I2C is not available
+	void init_python();
+	// direction pins: write each pin once, the ones turning off first
+	void set_pins(int p12, int p16, int p19, int p26);
+	void drive_pins(int direction);   // 1-4 drive (prints the direction), anything else: all off
 
 public:
 	// Manual wheel balance: 0 = same power to both wheels (default).
-	// +n: left wheel gets 1.1^n x the right wheel's power; -n: right gets 1.1^n x left.
+	// +n: left wheel gets WHEEL_BALANCE_STEP^n x the right wheel's power; -n: right gets it x left.
 	int wheel_balance = 0;
 	void wheel_pwm(int power, int &left, int &right);   // the two PWM values for a power
 	void set_power(int power);                          // write both PWM pins
@@ -56,7 +93,9 @@ public:
  //void move_bot(int direction,long double halt_time,int power,GPIOClass* gpio12,GPIOClass* gpio16,GPIOClass* gpio19,GPIOClass* gpio26)
  double get_distance(int trig,int echo);
  int get_power(double distance);
- double get_speed(int port);
+ double get_speed(int port);     // a wheel's speed (port: LEFT_ENCODER_PIN or RIGHT_ENCODER_PIN)
+ double wheel_speed_now(int port); // the same without waiting (from the last edges' times)
+ long encoder_edges(int port);    // encoder edges counted since the first use (-1: not an encoder pin)
  int correct_direction(int power);
  
 #endif
