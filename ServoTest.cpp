@@ -16,7 +16,7 @@ int main()
 	Py_Initialize();
 	PyRun_SimpleString("print('I am in python')");
 	PyRun_SimpleString("import sys");
-	PyRun_SimpleString("sys.path.append(\".\")"); 
+	PyRun_SimpleString("sys.path.append(\"/root/AutoBot18\")"); 
 	PyObject* myModuleString = PyUnicode_FromString("servo");
 	cout<<myModuleString<<"\n";
 	PyObject* myModule = PyImport_Import(myModuleString);

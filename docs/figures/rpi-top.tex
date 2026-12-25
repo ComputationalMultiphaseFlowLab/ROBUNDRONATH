@@ -1,0 +1,173 @@
+% Raspberry Pi 3 Model B, top view, with the 40-pin header enlarged and
+% labelled with what ROBU connects to each pin.
+% Board coordinates are in millimetres (origin = bottom-left corner of the board).
+% Pin roles were confirmed on the robot by driving each pin with the wheels lifted
+% (see the Wiring section of robu.tex).
+
+\definecolor{cLeft}{HTML}{E8590C}   % left motor (motor driver)
+\definecolor{cRight}{HTML}{A6760A}  % right motor (motor driver)
+\definecolor{cSonar}{HTML}{1C7ED6}  % ultrasonic distance sensor
+\definecolor{cWheel}{HTML}{2B8A3E}  % wheel speed sensors
+\definecolor{cServo}{HTML}{7B2CBF}  % servo board (I2C)
+\definecolor{cFive}{HTML}{C92A2A}   % 5 V
+\definecolor{cThree}{HTML}{D6336C}  % 3.3 V
+\definecolor{cGnd}{HTML}{343A40}    % ground
+\definecolor{cFree}{HTML}{ADB5BD}   % not used
+\definecolor{cBoard}{HTML}{2F6B4F}  % PCB outline
+\definecolor{cPart}{HTML}{6C757D}   % board components
+
+\newcommand{\pinsep}{\,\textperiodcentered\,}
+
+\begin{tikzpicture}[
+    font=\sffamily,
+    pad/.style={circle, minimum size=7.4mm, inner sep=0pt, line width=0.9pt,
+                draw=#1, fill=#1, text=white, font=\sffamily\scriptsize\bfseries},
+    sqpad/.style={rectangle, rounded corners=1pt, minimum size=7.0mm, inner sep=0pt,
+                line width=0.9pt, draw=#1, fill=#1, text=white, font=\sffamily\scriptsize\bfseries},
+    freepad/.style={circle, minimum size=7.4mm, inner sep=0pt, line width=0.9pt,
+                draw=cFree, fill=white, text=cFree!80!black, font=\sffamily\scriptsize},
+    lab/.style={font=\sffamily\scriptsize, inner sep=1pt, fill=white},
+    part/.style={draw=cPart, line width=0.5pt, fill=cPart!8},
+    partlab/.style={font=\sffamily\tiny, text=cPart!90!black},
+    callout/.style={font=\sffamily\scriptsize, text=black!80},
+  ]
+
+  % ------------------------------------------------------------------
+  % Enlarged header. Column k = 0..19 sits at x = (k - 9.5) * 1.1 cm.
+  % Odd pins (2k+1) form the inner row (y = 0), even pins (2k+2) the
+  % outer row along the board edge (y = 1.1 cm).
+  % ------------------------------------------------------------------
+  \def\pitch{1.1}
+  \draw[cBoard, line width=0.8pt, rounded corners=3pt, fill=cBoard!6]
+    ({-9.5*\pitch-0.6}, -0.6) rectangle ({9.5*\pitch+0.6}, {\pitch+0.6});
+
+  % n / colour key (free = not used) / label text
+  \foreach \n/\c/\t in {
+      1/cThree/{3.3\,V},
+      2/cFive/{5\,V power},
+      3/cServo/{BCM2 SDA\pinsep Servo board (I2C)},
+      4/cFive/{5\,V},
+      5/cServo/{BCM3 SCL\pinsep Servo board (I2C)},
+      6/cGnd/{GND},
+      7/free/{BCM4},
+      8/free/{BCM14 TxD},
+      9/cGnd/{GND},
+      10/free/{BCM15 RxD},
+      11/free/{BCM17},
+      12/cLeft/{BCM18 PWM0\pinsep Left motor speed},
+      13/free/{BCM27},
+      14/cGnd/{GND},
+      15/free/{BCM22},
+      16/cSonar/{BCM23\pinsep Ultrasonic trigger},
+      17/cThree/{3.3\,V},
+      18/cSonar/{BCM24\pinsep Ultrasonic echo},
+      19/free/{BCM10},
+      20/cGnd/{GND},
+      21/free/{BCM9},
+      22/free/{BCM25},
+      23/free/{BCM11},
+      24/free/{BCM8},
+      25/cGnd/{GND},
+      26/free/{BCM7},
+      27/free/{BCM0 ID\_SD},
+      28/free/{BCM1 ID\_SC},
+      29/cWheel/{BCM5\pinsep Left wheel speed},
+      30/cGnd/{GND},
+      31/cWheel/{BCM6\pinsep Right wheel speed},
+      32/cRight/{BCM12\pinsep Right motor backward},
+      33/cRight/{BCM13 PWM1\pinsep Right motor speed},
+      34/cGnd/{GND},
+      35/cLeft/{BCM19\pinsep Left motor forward},
+      36/cLeft/{BCM16\pinsep Left motor backward},
+      37/cRight/{BCM26\pinsep Right motor forward},
+      38/free/{BCM20},
+      39/cGnd/{GND},
+      40/free/{BCM21}%
+    }{
+    \pgfmathtruncatemacro{\col}{(\n-1)/2}
+    \pgfmathtruncatemacro{\odd}{mod(\n,2)}
+    \pgfmathsetmacro{\x}{(\col-9.5)*\pitch}
+    \ifnum\odd=1 \def\y{0}\else \def\y{\pitch}\fi
+    % pad
+    \def\key{free}\edef\cc{\c}
+    \ifx\cc\key
+      \node[freepad] at (\x,\y) {\n};
+      \def\lc{cFree!80!black}
+    \else
+      \ifnum\n=1 \node[sqpad=\c] at (\x,\y) {\n};
+      \else      \node[pad=\c]   at (\x,\y) {\n};
+      \fi
+      \def\lc{\c}
+    \fi
+    % label: outer row up and to the right, inner row down and to the left
+    \ifnum\odd=1
+      \node[lab, text=\lc, rotate=40, anchor=east] at (\x-0.06, \y-0.66) {\t};
+    \else
+      \node[lab, text=\lc, rotate=40, anchor=west] at (\x+0.06, \y+0.66) {\t};
+    \fi
+  }
+
+  \node[callout, anchor=east, align=right] at ({-9.5*\pitch-0.75}, {\pitch/2})
+    {Pin 1 end\\(square pad)};
+  \node[callout, anchor=west, align=left] at ({9.5*\pitch+0.75}, {\pitch/2})
+    {Pin 40 end};
+
+  % ------------------------------------------------------------------
+  % The board, top view, roughly to scale (85 x 56 mm).
+  % The on-board header is centred under the enlarged one.
+  % ------------------------------------------------------------------
+  \def\s{0.1118}       % cm per mm
+  \def\boardx{-3.634}  % = -32.5 mm * \s  (header centre at x = 0)
+  \def\boardy{-9.9}   % board's bottom edge
+  \begin{scope}[shift={(\boardx cm,\boardy cm)}, x=\s cm, y=\s cm]
+
+    % zoom lines from the on-board header to the enlarged one
+    \begin{scope}[on background layer, shift={(-\boardx cm,-\boardy cm)}, x=1cm, y=1cm]
+      \draw[cBoard!60, dashed, line width=0.5pt]
+        ({(7.0-32.5)*\s}, {\boardy+55.4*\s}) -- ({-9.5*\pitch-0.6}, -0.6);
+      \draw[cBoard!60, dashed, line width=0.5pt]
+        ({(58.0-32.5)*\s}, {\boardy+55.4*\s}) -- ({9.5*\pitch+0.6}, -0.6);
+    \end{scope}
+
+    % PCB
+    \draw[cBoard, line width=1pt, fill=cBoard!4, rounded corners=3mm] (0,0) rectangle (85,56);
+    \foreach \hx/\hy in {3.5/3.5, 61.5/3.5, 3.5/52.5, 61.5/52.5}
+      \draw[cPart, line width=0.4pt, fill=white] (\hx,\hy) circle (1.4);
+
+    % parts (approximate positions)
+    \draw[part] (22,25) rectangle (36,39);
+    \node[partlab] at (29,32) {SoC};
+    \draw[part] (69.7,22.4) rectangle (87.1,35.6);
+    \node[partlab] at (78.4,29) {USB};
+    \draw[part] (69.7,40.4) rectangle (87.1,53.6);
+    \node[partlab] at (78.4,47) {USB};
+    \draw[part] (66,2.2) rectangle (87.1,18.3);
+    \node[partlab] at (76.5,10.2) {Ethernet};
+    \draw[part] (6.8,-1.2) rectangle (14.4,4.4);
+    \draw[part] (24.5,-1.5) rectangle (39.5,10);
+    \node[partlab] at (32,5) {HDMI};
+    \draw[part] (50.5,-2) rectangle (56.5,12);
+    \draw[part] (43.8,1.5) rectangle (47.2,23.5);
+    \node[partlab, rotate=90] at (45.5,12.5) {Camera (CSI)};
+    \draw[part] (1.5,16) rectangle (4.6,38);
+    \node[partlab, rotate=90] at (3.05,27) {Display (DSI)};
+    \draw[cPart, dashed, line width=0.5pt] (-2,23) rectangle (12,33);
+
+    % on-board header: pin k pads at x = 8.37 + col*2.54, y = 51.27 (odd) / 53.81 (even)
+    \draw[cGnd, fill=cGnd!85, rounded corners=0.6] (7.0,49.9) rectangle (58.0,55.2);
+    \foreach \k in {0,...,19} {
+      \fill[white] ({8.37+\k*2.54}, 51.27) circle (0.75);
+      \fill[white] ({8.37+\k*2.54}, 53.81) circle (0.75);
+    }
+    \fill[cThree] (7.62,50.52) rectangle (9.12,52.02);   % pin 1 (square)
+
+    % what ROBU plugs into the board's other connectors
+    \draw[cPart] (10.6,-1.2) -- (10.6,-9) node[callout, below] {5\,V power in (micro-USB)};
+    \draw[cPart] (53.5,-2) -- (53.5,-9) node[callout, below] {Audio};
+    \draw[cPart] (47.2,20.3) -- (93,20.3) node[callout, right] {Pi camera (ribbon cable)};
+    \draw[cPart] (-2,28) -- (-8,28) node[callout, left, align=right] {microSD card\\(underside)};
+    \draw[cPart] (87.1,29) -- (93,29) node[callout, right] {USB 2.0};
+    \draw[cPart] (87.1,47) -- (93,47) node[callout, right] {USB 2.0};
+    \draw[cPart] (87.1,10.2) -- (93,10.2) node[callout, right] {Ethernet};
+  \end{scope}
+\end{tikzpicture}

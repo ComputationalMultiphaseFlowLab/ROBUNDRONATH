@@ -21,6 +21,10 @@
 #include "PracticalSocket.h"      // For UDPSocket and SocketException
 #include <iostream>               // For cout and cerr
 #include <cstdlib>                // For atoi()
+#include <chrono>                 // For real (wall-clock) FPS timing
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 using namespace std;
 
@@ -35,7 +39,8 @@ int main(int argc, char * argv[]) {
 //        exit(1);
 //    }
 
-    string servAddress = "192.168.0.200";//argv[1]; // First arg: server address
+    // optional first argument: the address to stream to (RCBot3 passes the remote's Mac)
+    string servAddress = argc > 1 ? argv[1] : "192.168.1.10";
     unsigned short servPort = Socket::resolveService("2000","udp");//(argv[2], "udp");
 
     try {
@@ -50,19 +55,53 @@ int main(int argc, char * argv[]) {
             cerr << "OpenCV Failed to open camera";
             exit(1);
         }
+        // Capture at the stream size so the Pi does not have to resize every frame
+        cap.set(CAP_PROP_FRAME_WIDTH, FRAME_WIDTH);
+        cap.set(CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT);
+        vector < int > compression_params;
+        compression_params.push_back(IMWRITE_JPEG_QUALITY);
+        compression_params.push_back(jpegqual);
 
-        clock_t last_cycle = clock();
+        // Grab thread: reads the camera as fast as it delivers and keeps only the newest
+        // frame. Without it, whenever encoding and sending fall behind the camera, old frames
+        // wait in the driver's buffers and the stream runs a few frames late.
+        mutex frame_mutex;
+        condition_variable frame_ready;
+        Mat newest;
+        unsigned long newest_id = 0, sent_id = 0;
+        thread grabber([&] {
+            Mat f;
+            while (true) {
+                if (!cap.read(f) || f.empty()) continue;   // skip erroneous data
+                {
+                    lock_guard<mutex> lock(frame_mutex);
+                    newest = f;
+                    newest_id++;
+                }
+                f = Mat();   // the next read gets a fresh buffer; newest keeps this one
+                frame_ready.notify_one();
+            }
+        });
+        grabber.detach();
+
+        auto last_report = chrono::steady_clock::now();
+        int frames = 0;
         while (1) {
-            cap >> frame;
-            if(frame.size().width==0)continue;//simple integrity check; skip erroneous data...
-            resize(frame, send, Size(FRAME_WIDTH, FRAME_HEIGHT), 0, 0, INTER_LINEAR);
-            vector < int > compression_params;
-            compression_params.push_back(IMWRITE_JPEG_QUALITY);
-            compression_params.push_back(jpegqual);
+            {
+                unique_lock<mutex> lock(frame_mutex);
+                frame_ready.wait(lock, [&] { return newest_id != sent_id; });
+                frame = newest;
+                sent_id = newest_id;
+            }
+            if (frame.cols != FRAME_WIDTH || frame.rows != FRAME_HEIGHT)
+                resize(frame, send, Size(FRAME_WIDTH, FRAME_HEIGHT), 0, 0, INTER_LINEAR);
+            else
+                send = frame;
 
             imencode(".jpg", send, encoded, compression_params);
             //imshow("send", send);
             int total_pack = 1 + (encoded.size() - 1) / PACK_SIZE;
+            encoded.resize(total_pack * PACK_SIZE);   // the last pack is sent whole: pad it
 
             int ibuf[1];
             ibuf[0] = total_pack;
@@ -71,14 +110,18 @@ int main(int argc, char * argv[]) {
             for (int i = 0; i < total_pack; i++)
                 sock.sendTo( & encoded[i * PACK_SIZE], PACK_SIZE, servAddress, servPort);
 
-            waitKey(FRAME_INTERVAL);
+            // No waitKey here: waiting for the grab thread already paces the loop.
 
-            clock_t next_cycle = clock();
-            double duration = (next_cycle - last_cycle) / (double) CLOCKS_PER_SEC;
-            cout << "\teffective FPS:" << (1 / duration) << " \tkbps:" << (PACK_SIZE * total_pack / duration / 1024 * 8) << endl;
-
-            cout << next_cycle - last_cycle;
-            last_cycle = next_cycle;
+            // Report real FPS once a second (clock() measured CPU time, not elapsed time)
+            frames++;
+            auto now = chrono::steady_clock::now();
+            double secs = chrono::duration<double>(now - last_report).count();
+            if (secs >= 1.0) {
+                cout << "\treal FPS:" << frames / secs << " \tframe:" << send.cols << "x" << send.rows
+                     << " \tpacks/frame:" << total_pack << endl;
+                frames = 0;
+                last_report = now;
+            }
         }
         // Destructor closes the socket
 

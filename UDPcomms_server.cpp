@@ -26,10 +26,15 @@
 #include "UDPcomms.h"
 #include "config.h"
 #include "TCPcomms.h"
+#include "yolox_detector.h"
+#include "video_receiver.h"
+#include <chrono>
 string CLASSES[] = {"background", "aeroplane", "bicycle", "bird", "boat",
       "bottle", "bus", "car", "cat", "chair", "cow", "diningtable",
       "dog", "horse", "motorbike", "person", "pottedplant", "sheep",
       "sofa", "train", "tvmonitor"};
+
+// Object detection lives in yolox_detector.cpp; the video receiver in video_receiver.cpp.
 
 
 using namespace cv;
@@ -98,165 +103,48 @@ void UDPcomms::server()
 //***********************************************************************************************
 void UDPcomms::serverDNN()
 {
-    unsigned short servPort = atoi("2000");//(argv[1]); // First arg:  local port
+	// The receiver thread keeps only the newest frame, so detection never falls behind the
+	// stream (the old loop read frames one by one and lagged up to a second when slower).
+	VideoReceiver video;
+	string error;
+	if (!video.start(2000, error)) {
+		cerr << error << endl;
+		exit(1);
+	}
+	YoloxDetector detector;
+	if (!detector.load(YOLOX_MODEL)) {
+		cerr << "Can't load network from ONNX file: " << YOLOX_MODEL << endl;
+		exit(-1);
+	}
+	cout << "Waiting for ROBU's video on UDP port 2000" << endl;
 
-    try {
-        UDPSocket sock(servPort);
-	//TCPcomms comm_server;
-	//comm_server.setup_server();
-        char buffer[BUF_LEN]; // Buffer for echo string
-        int recvMsgSize; // Size of received message
-        string sourceAddress; // Address of datagram source
-        unsigned short sourcePort; // Port of datagram source
-	int object_class[16];
-        int count;   
-	int buffer_size = 16*sizeof(int);
- 
-        for(int i = 0 ; i < 16 ; i++)
-		object_class[i] = 0;
-        object_class[0] = 444;
-
-        clock_t last_cycle = clock();
-        //Define DNN Model
-	CV_TRACE_FUNCTION();
-	String modelTxt = "MobileNetSSD_deploy.prototxt";
-	String modelBin = "MobileNetSSD_deploy.caffemodel";
-    
-	//String imageFile = (argc > 1) ? argv[1] : "test.jpg";
-	Net net = dnn::readNetFromCaffe(modelTxt, modelBin);
-	if (net.empty())
-	{
-	        std::cerr << "Can't load network by using the following files: " << std::endl;
-	        std::cerr << "prototxt:   " << modelTxt << std::endl;
-        	std::cerr << "caffemodel: " << modelBin << std::endl;
-        	exit(-1);
-	}	
-        //END DNN model definition
-
-        while (1) {
-            // Block until receive message from a client
-            count = 0;
-            for(int i = 1 ; i < 16 ; i++)
-			object_class[i] = 0;
-            do {
-                recvMsgSize = sock.recvFrom(buffer, BUF_LEN, sourceAddress, sourcePort);
-            } while (recvMsgSize > sizeof(int));
-            int total_pack = ((int * ) buffer)[0];
-
-            cout << "expecting length of packs:" << total_pack << endl;
-            char * longbuf = new char[PACK_SIZE * total_pack];
-            for (int i = 0; i < total_pack; i++) {
-		//cout<<"grabbing packet no.:"<<i<<endl;
-                recvMsgSize = sock.recvFrom(buffer, BUF_LEN, sourceAddress, sourcePort);
-                if (recvMsgSize != PACK_SIZE) {
-                    cerr << "Received unexpected size pack:" << recvMsgSize << endl;
-                    continue;
-                }
-                memcpy( & longbuf[i * PACK_SIZE], buffer, PACK_SIZE);
-            }
-
-            cout << "Received packet from " << sourceAddress << ":" << sourcePort << endl;
-            Mat rawData = Mat(1, PACK_SIZE * total_pack, CV_8UC1, longbuf);
-            Mat frame = imdecode(rawData, IMREAD_COLOR);
-            if (frame.size().width == 0) {
-                cerr << "decode failure!" << endl;
-                continue;
-            }
-            //imshow("recv", frame);
-
-
-		Mat img2;
-		resize(frame, img2, Size(240,240));
-		Mat inputBlob = blobFromImage(img2, 0.007843, Size(240,240), Scalar(127.5, 127.5, 127.5), false);
-
-		net.setInput(inputBlob, "data");
-		Mat detection = net.forward("detection_out");
-		Mat detectionMat(detection.size[2], detection.size[3], CV_32F, detection.ptr<float>());
-
-		ostringstream ss;
-		float confidenceThreshold = 0.2;
-                //idx_class[0] = detectionMat.rows;
-		cout<<"No. of objects = "<< detectionMat.rows<<endl;
-		for (int i = 0; i < detectionMat.rows ; i++)
-		{
-			float confidence = detectionMat.at<float>(i, 2);
-			if (confidence > confidenceThreshold)
-			{
-				count = count + 1;
-				int idx = static_cast<int>(detectionMat.at<float>(i, 1));
-				int xLeftBottom = static_cast<int>(detectionMat.at<float>(i, 3) * frame.cols);
-				int yLeftBottom = static_cast<int>(detectionMat.at<float>(i, 4) * frame.rows);
-				int xRightTop = static_cast<int>(detectionMat.at<float>(i, 5) * frame.cols);
-				int yRightTop = static_cast<int>(detectionMat.at<float>(i, 6) * frame.rows);
-                                if(i < 3)
-				{
-					object_class[count]     = idx;
-					object_class[count + 1] = xLeftBottom;
-					object_class[count + 2] = yLeftBottom;
-					object_class[count + 3] = xRightTop;
-					object_class[count + 4] = yRightTop;
-        	                        count = count + 4;
-					cout << i<<">"<<CLASSES[object_class[count - 4]] << ": " << confidence << endl;
-	                                cout << "Loc : "<<object_class[count - 3]
-					<<","<<object_class[count - 2]
-					<<","<<object_class[count - 1]
-					<<","<<object_class[count - 0]
-					<<endl;
-				}
-				//cout << i<<">"<<CLASSES[idx] << ": " << confidence << endl;
-
-				Rect object((int)xLeftBottom, (int)yLeftBottom,(int)(xRightTop - xLeftBottom),(int)(yRightTop - yLeftBottom));
-
-				rectangle(frame, object, Scalar(0, 255, 0), 2);
-
-				ss.str("");
-				ss << confidence;
-				String conf(ss.str());
-				String label = CLASSES[idx] + ": " + conf;
-				int baseLine = 0;
-				Size labelSize = getTextSize(label, FONT_HERSHEY_SIMPLEX, 0.5, 1, &baseLine);
-				putText(frame, label, Point(xLeftBottom, yLeftBottom),
-				FONT_HERSHEY_SIMPLEX, 0.5, Scalar(0,0,0));
-			}
+	Mat frame;
+	uint64_t seen = 0;
+	auto last_report = chrono::steady_clock::now();
+	double detect_ms = 0;
+	while (1) {
+		if (!video.wait_newer(frame, seen, 100)) {
+			waitKey(1);   // keep the window responsive
+			continue;
 		}
+		auto t0 = chrono::steady_clock::now();
+		vector<Detection> found = detector.detect(frame);
+		detect_ms = chrono::duration<double, milli>(chrono::steady_clock::now() - t0).count();
+		write_object_txt("object.txt", found);
+		draw_detections(frame, found);
+		imshow("Live", frame);
+		waitKey(1);
 
-                //sock.sendTo(& object_class[0], buffer_size, sourceAddress, sourcePort);
-  		ofstream myfile;
-  		myfile.open ("object.txt");
-  		myfile << object_class[1]<<"\n"<< object_class[2]<<"\n"
-			<< object_class[3]<<"\n"<< object_class[4]<<"\n"
-			<< object_class[5]<<endl;
-                myfile << object_class[6]<<"\n"<< object_class[7]<<"\n"
-                        << object_class[8]<<"\n"<< object_class[9]<<"\n"
-                        << object_class[10]<<endl;
-                myfile << object_class[11]<<"\n"<< object_class[12]<<"\n"
-                        << object_class[13]<<"\n"<< object_class[14]<<"\n"
-                        << object_class[15]<<endl;
-  		myfile.close();                
-		//comm_server.send_data_server[0] = object_class[1];
-		//comm_server.send_data_server[1] = object_class[6];
-		//comm_server.send_data_server[2] = object_class[11];
-		//comm_server.send_server();
-                //system("scp object.txt root@192.168.0.100:/root/AutoBot18/");
-		//
-		imshow("Live",frame);
-		int key = cv::waitKey(5);
-		//key = (key==255) ? -1 : key; //#Solve bug in 3.2.0
-
-		//waitKey(1);
-		clock_t next_cycle = clock();
-		double duration = (next_cycle - last_cycle) / (double) CLOCKS_PER_SEC;
-		//cout << "\teffective FPS:" << (1 / duration) << " \tkbps:" << (PACK_SIZE * total_pack / duration / 1024 * 8) << endl;
-		free(longbuf);
-		cout << "time taken :" <<next_cycle - last_cycle<<endl;
-		last_cycle = next_cycle;
-		//if (key>=0)
-		//	break;            
-        }
-    } catch (SocketException & e) {
-        cerr << e.what() << endl;
-        exit(1);
-    }
+		auto now = chrono::steady_clock::now();
+		if (now - last_report >= chrono::seconds(1)) {   // one status line a second
+			last_report = now;
+			cout << "video " << (int)video.fps() << " fps, detection " << (int)detect_ms
+			     << " ms, " << found.size() << " objects";
+			for (size_t k = 0; k < found.size() && k < 3; k++)
+				cout << (k ? ", " : ": ") << VOC_CLASSES[found[k].voc] << " " << found[k].score;
+			cout << endl;
+		}
+	}
 };
 /*void UDPcomms::serverSENDCLASS()
 { 

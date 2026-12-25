@@ -40,11 +40,31 @@ GOPI::GOPI()
 	cout << "Set-up python env. for servo control" << endl;
         Py_Initialize();
         PyRun_SimpleString("import sys");
-        PyRun_SimpleString("sys.path.append(\".\")");
+        PyRun_SimpleString("sys.path.append(\"/root/AutoBot18\")");
         myModuleString = PyUnicode_FromString("servo");
         myModule = PyImport_Import(myModuleString);
 	myFunction = PyObject_GetAttrString(myModule,(char*)"moveservo");
 
+}
+void GOPI::wheel_pwm(int power, int &left, int &right)
+{
+	int n = wheel_balance < 0 ? -wheel_balance : wheel_balance;
+	double ratio = pow(1.1, n);
+	double strong = power * ratio, weak = power;
+	if (strong > 1024) {          // keep the ratio when the stronger wheel hits full power
+		strong = 1024;
+		weak = 1024 / ratio;
+	}
+	int s = (int)(strong + 0.5), w = (int)(weak + 0.5);
+	left  = wheel_balance >= 0 ? s : w;
+	right = wheel_balance >= 0 ? w : s;
+}
+void GOPI::set_power(int power)
+{
+	int left, right;
+	wheel_pwm(power, left, right);
+	pwmWrite(13, right);
+	pwmWrite(18, left);
 }
 void GOPI::cleanGPIO()
 {
@@ -127,17 +147,13 @@ void GOPI::move_bot(int direction)
 void GOPI::move_bot(int direction,int power)
 {
 	int err_correct_direction;
-	int powerL,powerR;
 	const int GOforward = 1;
 	const int GOleft    = 2;
 	const int GOright   = 3;
 	const int GObackward= 4;
 	const int halt    = 10;
 
-	powerR = power;
-	powerL = power*(400 - 60)/400;
-	pwmWrite(13,powerR);
-	pwmWrite(18,powerL);	
+	set_power(power);
 
 	
 	gpio12->setval_gpio("0");
@@ -147,9 +163,9 @@ void GOPI::move_bot(int direction,int power)
 	switch(direction){
         		
 		case GOforward:{	 
-	        cout << "FORWARD"<<endl;
-        	gpio19->setval_gpio("1");
-		gpio26->setval_gpio("1");
+			cout << "FORWARD"<<endl;
+			gpio19->setval_gpio("1");
+			gpio26->setval_gpio("1");
 			/*err_correct_direction = correct_direction(power);
 			if(err_correct_direction == 1){
 				cout << "err_correct_direction"<<endl;
@@ -199,12 +215,7 @@ void GOPI::move_bot(int direction,long double halt_time,int power)
 	const int GOright   = 3;
 	const int GObackward= 4;
 	const int halt    = 10;
-	int powerL,powerR;
-	powerL = power;
-	powerR = power;
-	//power2 = power;//*(400-20)/400;
-	pwmWrite(13,powerR);
-	pwmWrite(18,powerL);	
+	set_power(power);
 	
 	switch(direction){
         		
@@ -258,16 +269,12 @@ void GOPI::move_bot(int direction,long double halt_time,int power)
 void GOPI::move_bot(int direction,int power,double distance)
 {
 	int err_correct_direction;
-	int powerL,powerR;
 	const int GOforward = 1;
 	const int GOleft    = 2;
 	const int GOright   = 3;
 	const int GObackward= 4;
 	const int halt    = 10;
-	powerR = power;
-	powerL = power;//*(400 - 20)/400;
-	pwmWrite(13,powerR);
-	pwmWrite(18,powerL);	
+	set_power(power);
 
 	
 	gpio12->setval_gpio("0");
@@ -555,10 +562,8 @@ void move_bot(int direction,long double halt_time,int power,GPIOClass* gpio12,GP
 	const int GOright   = 3;
 	const int GObackward= 4;
 	const int halt    = 10;
-	int power2;
-	power2 = power*(400-20)/400;
 	pwmWrite(13,power);
-	pwmWrite(18,power2);	
+	pwmWrite(18,power);	
 	
 	switch(direction){
         		
@@ -620,7 +625,7 @@ void move_bot(int direction,int power,GPIOClass* gpio12,GPIOClass* gpio16,GPIOCl
 	int powerL,powerR;
 
 	powerR = power;
-	powerL = power;//*(400 - 20)/400;
+	powerL = power;
 	pwmWrite(13,powerR);
 	pwmWrite(18,powerL);	
 
@@ -690,7 +695,7 @@ void move_bot(int direction,int power,double distance, GPIOClass* gpio12,GPIOCla
 	int powerL,powerR;
 
 	powerR = power;
-	powerL = power;//*(400 - 20)/400;
+	powerL = power;
 	pwmWrite(13,powerR);
 	pwmWrite(18,powerL);	
 
@@ -864,7 +869,7 @@ int correct_direction(int power)
 
 	count = 0;
         powerR = power;
-	powerL = power;//*(400 - 20)/400;
+	powerL = power;
 	right_speed = get_speed(rsp);
 	left_speed  = get_speed(lsp);
 	diff_speed_initial = 2*(right_speed - left_speed)/(right_speed + left_speed);
@@ -1006,6 +1011,7 @@ void look (void)
 			
 		}
 		look(count_x,count_y,(PyObject*)myFunction);
+		if(direction == 17) break;   // Esc: back to drive mode, as before
 		if(direction !=10){
 			continue;
 		}

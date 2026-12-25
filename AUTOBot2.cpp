@@ -160,7 +160,7 @@ int main (void)
 					do{
 						power = 450;
 						last_distance = distance;
-						pi.move_bot(direction,movement_time*second,power);
+						pi.move_bot(direction,0.7*movement_time*second,power);
 						pi.move_bot(halt);
 						delay(1000);
 						distance =pi.get_distance();
@@ -195,7 +195,7 @@ int main (void)
 						pi.move_bot(GObackward,halt_time*second,power);
 					}
 					delay(1000);
-					pi.move_bot(direction,movement_time*second,power);
+					pi.move_bot(direction,0.7*movement_time*second,power);
 					delay(1000);
 		
 				}

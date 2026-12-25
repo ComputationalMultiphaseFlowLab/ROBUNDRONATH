@@ -27,6 +27,11 @@ private:
 	PyObject* myFunction;
 
 public:
+	// Manual wheel balance: 0 = same power to both wheels (default).
+	// +n: left wheel gets 1.1^n x the right wheel's power; -n: right gets 1.1^n x left.
+	int wheel_balance = 0;
+	void wheel_pwm(int power, int &left, int &right);   // the two PWM values for a power
+	void set_power(int power);                          // write both PWM pins
 	GOPI();
 	void cleanGPIO();
 	void move_bot(int direction);

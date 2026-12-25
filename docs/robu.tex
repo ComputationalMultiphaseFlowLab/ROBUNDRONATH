@@ -1,0 +1,155 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[scaled=0.95]{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage[margin=1.8cm]{geometry}
+\usepackage{pdflscape}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{calc,backgrounds}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+
+\title{ROBU (ROBUNDRANATH)\\[4pt]\large Robot hardware and software documentation}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{Hardware}
+
+\subsection{Raspberry Pi 3 Model B: top view and pin use}
+
+ROBU is built around a Raspberry Pi 3 Model B. Figure~\ref{fig:rpi-top} shows
+the board from above, with its 40-pin GPIO header enlarged. Each pin is
+coloured by the part of the robot it is wired to, and labelled with its BCM
+name and its job on ROBU.
+
+ROBU's code starts wiringPi with \texttt{wiringPiSetupGpio()}, so every pin
+number in the code is a BCM number, not a physical pin position. Every pin
+role in the figure was confirmed on the robot (Section~\ref{sec:wiring}).
+Left, right, forward and backward are as seen from behind ROBU, facing the
+same way as the ultrasonic sensor, which is at the front.
+
+\begin{landscape}
+\begin{figure}[p]
+  \centering
+  \input{figures/rpi-top}
+  \caption{Raspberry Pi 3 Model B, top view (approximate layout), with the
+    40-pin header enlarged above it. Pin numbers are inside the pads; labels
+    give the BCM name and what ROBU connects there. Even-numbered pins form
+    the outer row along the board edge. Hollow pins are not used.}
+  \label{fig:rpi-top}
+\end{figure}
+\end{landscape}
+
+\subsection{Wiring: what each pin drives}
+\label{sec:wiring}
+
+The parts were identified from photographs of the robot. Which pin drives
+which part was then confirmed by driving each pin on its own from a test
+script, with the wheels lifted, while watching what moved. The wheel speed
+sensors were read during the same runs.
+
+\paragraph{Drive motors.} Two yellow gear motors are driven by an L298N
+motor driver mounted under the chassis. Each wheel has two direction pins and
+one speed pin; the speed pin goes to the driver's enable input and is driven
+with PWM.
+
+\begin{center}
+\begin{tabular}{@{}llll@{}}
+  \toprule
+  Pi pin & BCM & Wheel & Effect when driven \\
+  \midrule
+  37 & 26 & Right & turns forward \\
+  32 & 12 & Right & turns backward \\
+  33 & 13 & Right & speed (PWM enable), \texttt{pwmWrite(13, powerR)} \\
+  35 & 19 & Left  & turns forward \\
+  36 & 16 & Left  & turns backward \\
+  12 & 18 & Left  & speed (PWM enable), \texttt{pwmWrite(18, powerL)} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\texttt{GOPI::move\_bot} combines these as follows: forward sets BCM19 and
+BCM26, backward BCM12 and BCM16, left BCM16 and BCM26 (left wheel back, right
+wheel forward, so ROBU spins left), and right BCM12 and BCM19.
+
+\paragraph{Sensors.}
+
+\begin{center}
+\begin{tabular}{@{}llll@{}}
+  \toprule
+  Pi pin & BCM & Part & Notes \\
+  \midrule
+  16 & 23 & Ultrasonic sensor (HC-SR04), trigger & on the pan/tilt head at the front \\
+  18 & 24 & Ultrasonic sensor, echo & read steady distances in the test \\
+  29 & 5  & Left wheel speed sensor & slot sensor with an encoder disc \\
+  31 & 6  & Right wheel speed sensor & about 100 edges per 1.5\,s at 60\,\% power \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Pan/tilt servos.} The ultrasonic sensor and the Pi camera sit on
+a pan/tilt head with two servos. They are driven by an Adafruit PCA9685
+16-channel servo board on the Pi's I\textsuperscript{2}C bus (pins 3 and 5,
+address \texttt{0x40}), through \texttt{servo.py}.
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+  \toprule
+  Channel & Servo & Direction \\
+  \midrule
+  14 & Pan (larger black servo) & larger angle turns the head to ROBU's left \\
+  15 & Tilt (TowerPro 9\,g micro servo) & larger angle tilts the head down \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Power.} The photographs show the Pi's micro-USB port empty: the Pi
+appears to be powered through the header's 5\,V pins from a HobbyWing UBEC
+5\,V regulator, with a second UBEC feeding the servo board.
+
+\subsection{Wiring diagram}
+
+Figure~\ref{fig:circuit} draws every part from above with the wires between
+them. Coloured signal wires were confirmed on the robot. Power and ground are
+drawn as net labels: two labels with the same name are joined, and every
+ground symbol is the common ground. The power wiring was inferred
+from the photographs and not traced. Which L298N input and channel each Pi pin
+reaches was not traced either; the figure assumes channel A drives the left
+motor.
+
+\begin{landscape}
+\begin{figure}[p]
+  \centering
+  \input{figures/circuit}
+  \caption{ROBU wiring, top view of every part, front of ROBU at the top.
+    Parts are not drawn to a common scale and are placed for clarity. Pin
+    numbers are inside the Pi's header pads; tags on the wires give the BCM
+    name and pin. Servo leads are brown (GND), red (V+) and orange (signal).}
+  \label{fig:circuit}
+\end{figure}
+\end{landscape}
+
+\subsection{Problems found during testing}
+
+\begin{itemize}
+  \item \textbf{The left motor is weak or stiff.} At 60\,\% power the right
+    wheel turns but the left does not move. At full power the left wheel
+    turns, but it keeps stalling.
+  \item \textbf{The left wheel speed sensor counts unreliably.} It counted
+    only some of the time while the left wheel was turning; its encoder disc
+    may not pass cleanly through the sensor slot.
+  \item \textbf{The code has the speed sensors the wrong way round.} It names
+    BCM6 \texttt{lsp} (left speed port) and BCM5 \texttt{rsp}, but BCM6 is
+    the right wheel's sensor and BCM5 the left's.
+  \item \textbf{The supply dips when the motors run.} The Pi logged
+    under-voltage while the motors ran in the tests, though it was normal at
+    rest. Afterwards \texttt{vcgencmd get\_throttled} read \texttt{0x50000}.
+\end{itemize}
+
+\end{document}

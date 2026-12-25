@@ -30,7 +30,7 @@ if ((server_fd_server = socket(AF_INET, SOCK_STREAM, 0)) == 0)
     address_server.sin_port = htons( PORT ); 
        
     // Forcefully attaching socket to the port 8080 
-    if (bind(server_fd_server, (struct sockaddr *)&address_server,  
+    if (::bind(server_fd_server, (struct sockaddr *)&address_server,  
                                  sizeof(address_server))<0) 
     { 
         perror("bind failed"); 

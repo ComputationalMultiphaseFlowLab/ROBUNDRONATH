@@ -21,6 +21,7 @@
 #include "PracticalSocket.h" // For UDPSocket and SocketException
 #include <iostream>          // For cout and cerr
 #include <cstdlib>           // For atoi()
+#include <chrono>            // For real (wall-clock) FPS timing
 
 #define BUF_LEN 65540 // Larger than maximum UDP packet size
 
@@ -46,7 +47,7 @@ int main(int argc, char * argv[]) {
         string sourceAddress; // Address of datagram source
         unsigned short sourcePort; // Port of datagram source
 
-        clock_t last_cycle = clock();
+        auto last_cycle = chrono::steady_clock::now();
 
         while (1) {
             // Block until receive message from a client
@@ -78,11 +79,10 @@ int main(int argc, char * argv[]) {
             free(longbuf);
 
             waitKey(1);
-            clock_t next_cycle = clock();
-            double duration = (next_cycle - last_cycle) / (double) CLOCKS_PER_SEC;
+            auto next_cycle = chrono::steady_clock::now();
+            double duration = chrono::duration<double>(next_cycle - last_cycle).count();
             cout << "\teffective FPS:" << (1 / duration) << " \tkbps:" << (PACK_SIZE * total_pack / duration / 1024 * 8) << endl;
 
-            cout << next_cycle - last_cycle;
             last_cycle = next_cycle;
         }
     } catch (SocketException & e) {
