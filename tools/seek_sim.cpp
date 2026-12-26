@@ -9,7 +9,8 @@
 // logs): the wheels' edges/s by PWM on the floor, spins of ~290 degrees a second at PWM 440, Find Mickey's
 // turns ending 9 (left) / 15 (right) degrees past what was asked, telemetry every ~28 ms, Wi-Fi 9 ms median
 // extra (20 ms p90), sonar within 0.5 cm, the Mickey model's hit rate, scores, box shape and jitter by the
-// doll's size in the picture (from running it on 7768 of ROBU's frames). Assumed (not measurable from the
+// doll's size in the picture (from running it on ROBU's frames, without the run with another Mickey toy on a
+// shelf). Assumed (not measurable from the
 // logs): spins really turn 1 +- 5% of what the encoders say, the heading wanders 3 degrees a metre driving,
 // a doll is not recognised in a frame blurred by a spin (and seldom with the head moving fast), false boxes
 // in 0.3% of frames.
@@ -238,11 +239,11 @@ double DET_SCALE = 1;
 // hit rate on the whole frame by box height (px); a magnified tile sees a box twice as big
 double p_hit(double h) {
     static const double HB[] = {0, 20, 25, 35, 50, 70, 100, 140, 200, 300, 2000};
-    static const double PB[] = {0, 0.15, 0.55, 0.9, 0.95, 0.93, 0.92, 0.87, 0.94, 0.99, 0.99};
+    static const double PB[] = {0, 0.15, 0.45, 0.7, 0.9, 0.93, 0.92, 0.87, 0.94, 0.99, 0.99};
     for (int i = 0; i < 10; i++) if (h < HB[i + 1]) return PB[i] + (PB[i + 1] - PB[i]) * (h - HB[i]) / (HB[i + 1] - HB[i]);
     return 0.99;
 }
-double score_med(double h) { return h < 35 ? 0.58 : h < 50 ? 0.64 : h < 70 ? 0.78 : 0.82; }
+double score_med(double h) { return h < 35 ? 0.5 : h < 50 ? 0.5 : h < 70 ? 0.78 : 0.82; }   // ~4 m: 0.49
 struct Pose { unsigned t; double x, y, th, pan, tilt, body_rate, head_rate; };
 
 // what the camera shows of the doll in a frame taken at pose p: the doll's box, or none.
@@ -288,8 +289,8 @@ bool doll_box(const Pose& p, const cv::Rect* zoom, cv::Rect& box, float& score, 
     p_ *= DET_SCALE;
     if (d > 650) p_ = 0;
     if (U() >= p_) return false;
-    // the box as the model draws it: wider than the doll (height 1.31 x width, measured), jitter
-    double hh = h * (1 + N(0.03)), ww = min(hh, bh) / max(0.9, 1.31 + N(0.12));
+    // the box as the model draws it: wider than the doll (height 1.4 x width, measured), jitter
+    double hh = h * (1 + N(0.03)), ww = min(hh, bh) / max(0.9, 1.4 + N(0.15));
     if (vx0 <= 0 || vx1 >= W || seen < 3) ww = vx1 - vx0;   // cut or half hidden: as shown
     double ccx = (vx0 + vx1) / 2 + N(0.04 * ww), ccy = (vy0 + vy1) / 2 + N(0.04 * hh);
     int bx = (int)lround(max(0.0, ccx - ww / 2)), by = (int)lround(max(0.0, ccy - hh / 2));
@@ -454,6 +455,7 @@ int main(int argc, char** argv) {
             v.head_pan = rpan; v.head_tilt = rtilt;
             v.passes = follow.search_passes();
             follow.last_sighting(v.meas_t, v.meas_pan, v.meas_tilt);
+            follow.last_hint(v.hint_t, v.hint_pan, v.hint_dist);
             seeker.view(v);
             if (seeker.on() && seeker.owns_head()) { rpan = seeker.pan; rtilt = seeker.tilt; }
             bool conf = v.seen && v.count >= SEEK_CONFIRM;

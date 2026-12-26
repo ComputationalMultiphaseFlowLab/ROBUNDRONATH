@@ -162,13 +162,22 @@ struct FollowTarget {
     double max_height_cm = 0;
     static constexpr double CAMERA_HEIGHT_CM = 3.6;
     // with max_height_cm set (Find Mickey), a far box must also look like the doll: this sure, and
-    // taller than wide (it is 1.7 x; a rock on a shelf, magnified, was square at 0.53)
-    static constexpr double STRICT_FAR_CM = 150, STRICT_MIN_SCORE = 0.6, STRICT_MIN_ASPECT = 1.25;
-    static constexpr double HIDDEN_SIDE_ASPECT = 2.1, HIDDEN_END_ASPECT = 1.25;   // see size_distance
+    // taller than wide (a rock on a shelf, magnified, was square at 0.53; a round Mickey plush on a
+    // shelf, ride 20261226_151115, 0.93 x). The doll's own boxes are 1.3-1.5 x as tall as wide out to
+    // 4.5 m, 2-14% of them under 1.1 (the Mickey model on 7768 of ROBU's frames, 2026-12-26)
+    static constexpr double STRICT_FAR_CM = 150, STRICT_MIN_SCORE = 0.6, STRICT_MIN_ASPECT = 1.1;
+    static constexpr double HIDDEN_SIDE_ASPECT = 2.1, HIDDEN_END_ASPECT = 1.0;   // see size_distance
+    // the Mickey model's box is wider than the doll's body (it takes in the ears and arms): 18 cm
+    // at the doll's 25.4 cm height (its boxes' median shape, same frames)
+    static constexpr double BOX_W_CM = 18;
+    // a far box shaped like the doll but less sure than STRICT_MIN_SCORE (the doll beyond ~3.5 m scores
+    // ~0.5) is not followed, but kept as a hint for Find Mickey (last_hint) if at least this sure
+    static constexpr double HINT_MIN_SCORE = 0.35;
 
     void toggle(unsigned now) {
         on = !on;
         alive_ = step_alive_ = searching_ = false;
+        hint_t_ = 0;
         stalled_until_ = now;
         checked_at_ = 0;
         shifts_.clear();
@@ -235,8 +244,15 @@ struct FollowTarget {
                 double dd = size_distance(d.box, frame_w, frame_h, f);
                 if (dd > 0 && up > 0 && CAMERA_HEIGHT_CM + dd * std::tan(std::min(up, 80.0) * M_PI / 180) > max_height_cm) continue;
                 bool cut = d.box.x <= 2 || d.box.y <= 2 || d.box.x + d.box.width >= frame_w - 2 || d.box.y + d.box.height >= frame_h - 2;
-                if (dd > STRICT_FAR_CM && !cut &&
-                    (d.score < STRICT_MIN_SCORE || d.box.height < STRICT_MIN_ASPECT * d.box.width)) continue;
+                bool shaped = d.box.height >= STRICT_MIN_ASPECT * d.box.width;
+                if (dd > STRICT_FAR_CM && !cut && (d.score < STRICT_MIN_SCORE || !shaped)) {
+                    if (shaped && d.score >= HINT_MIN_SCORE) {   // perhaps the doll, far: a hint
+                        hint_t_ = tc ? tc : 1;
+                        hint_pan_ = hp - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI;
+                        hint_dist_ = dd;
+                    }
+                    continue;
+                }
             }
             double miss = std::hypot(cx - xp, cy - yp);
             if (!fresh && d.score < MIN_SCORE) continue;
@@ -445,6 +461,13 @@ struct FollowTarget {
         t = s.t; pan = s.pan; tilt = s.tilt;
         return true;
     }
+    // Find Mickey: the last far box shaped like the doll but not sure enough to follow (see
+    // HINT_MIN_SCORE): its frame's time, direction (servo pan) and distance from its size
+    bool last_hint(unsigned& t, double& pan, double& dist) const {
+        if (!hint_t_) return false;
+        t = hint_t_; pan = hint_pan_; dist = hint_dist_;
+        return true;
+    }
     unsigned search_passes() const { return search_passes_; }   // whole searches finished
     void restart_search(unsigned now) { searching_ = false; manual_at_ = now - MANUAL_PAUSE_MS; }   // afresh, from the head
     unsigned stalls() const { return stalls_; }   // times the camera was found not turning
@@ -462,6 +485,8 @@ private:
     struct HeadAt { unsigned t; double pan, tilt; };
     std::deque<HeadAt> hist_;              // ROBU's reported head angles, the last BUFFER_MS
     std::deque<Sighting> sightings_;
+    unsigned hint_t_ = 0;                  // the last hint (last_hint)
+    double hint_pan_ = 90, hint_dist_ = -1;
     Kalman1D fp_, ft_, fd_;                // pan, tilt, distance
     bool alive_ = false;                   // the filters hold a doll
     unsigned t_ = 0;                       // the filters' time (a frame's capture time)
@@ -541,8 +566,8 @@ private:
 
     // distance from the doll's size: its width (when the frame does not cut the box at the sides)
     // and height (at the top or bottom), averaged; -1 when the frame cuts both
-    // A box much narrower than the doll's shape (1.7 x as tall as wide) has a side hidden (behind a
-    // pillar: its width says 1.4-1.8 x too far), a much squatter one its top or bottom: then only
+    // A box much narrower than the doll's boxes (1.3-1.5 x as tall as wide) has a side hidden (behind
+    // a pillar: its width says 1.4-1.8 x too far), a much squatter one its top or bottom: then only
     // the side that is whole counts
     static double size_distance(const cv::Rect& b, int w, int h, double f) {
         bool wide_ok = b.x > 2 && b.x + b.width < w - 2 && b.width > 8;
@@ -554,7 +579,7 @@ private:
         }
         double sum = 0;
         int n = 0;
-        if (wide_ok) { sum += f * DOLL_W_CM / b.width; n++; }
+        if (wide_ok) { sum += f * BOX_W_CM / b.width; n++; }
         if (tall_ok) { sum += f * DOLL_H_CM / b.height; n++; }
         return n ? sum / n : -1;
     }

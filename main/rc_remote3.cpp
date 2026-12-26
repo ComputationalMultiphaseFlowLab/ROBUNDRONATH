@@ -1200,6 +1200,7 @@ int main(int argc, char** argv) {
                         v.head_tilt = tilt;
                         v.passes = follow.search_passes();
                         follow.last_sighting(v.meas_t, v.meas_pan, v.meas_tilt);
+                        follow.last_hint(v.hint_t, v.hint_pan, v.hint_dist);
                         std::lock_guard<std::mutex> lock(av_mutex);
                         seeker.view(v);
                         if (seeker.on() && seeker.owns_head()) {   // its aim: where the head is going

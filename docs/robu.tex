@@ -186,14 +186,17 @@ length 692\,px at 640\,px wide). The Mickey model, a YOLOX detector trained on
 the doll, finds it in the whole frame. When no doll is being followed, it also
 looks at magnified half-frame tiles of the middle row, where a doll on the
 floor appears at the scanning tilt. The doll is 15.2\,cm wide and 25.4\,cm
-tall, so its distance comes from its box's size.
+tall, so its distance comes from its box's size. The model's box takes in
+the ears and arms: it is about 18\,cm wide and 1.3 to 1.5 times as tall as
+wide, so distance from the box's width uses 18\,cm.
 
 Not every box is believed:
 \begin{itemize}
   \item a doll further than 4.5\,m away;
   \item one higher than 120\,cm off the floor;
-  \item a far box (over 150\,cm) scoring under 0.6 or less than 1.25 times
-    as tall as wide (a rock on a shelf passed as the doll once).
+  \item a far box (over 150\,cm) scoring under 0.6 or less than 1.1 times
+    as tall as wide (a rock on a shelf passed as the doll once, and a round
+    Mickey plush on a shelf gives boxes 0.93 times as tall as wide).
 \end{itemize}
 The video reaches the Mac about 160\,ms late. Follow Mickey reads each
 detection against where the head pointed when its frame was taken, and
@@ -423,8 +426,9 @@ exact geometry with no grid:
 the models. Where possible they come from ROBU's own data:
 \begin{itemize}
   \item 35 ride logs (\texttt{extract\_model.py});
-  \item the Mickey model run over 7,768 of ROBU's recorded frames
-    (\texttt{detect\_model.py}). A frame whose neighbours a third of a second
+  \item the Mickey model run over 7,153 of ROBU's recorded frames
+    (\texttt{detect\_model.py}), leaving out one ride where the camera saw
+    another Mickey plush on a shelf. A frame whose neighbours a third of a second
     before and after show the doll in the same place should show it too; the
     share that do is the hit rate.
 \end{itemize}
@@ -444,9 +448,9 @@ Find Mickey turns past the asked angle & left $+10^\circ$, right $+15^\circ$ (me
 Telemetry interval & 28\,ms median & telemetry \\
 Wi-Fi delay beyond the fastest packet & 9\,ms median, 20\,ms 90th percentile & telemetry clocks \\
 Sonar spread, ROBU still & 0.5\,cm & telemetry \\
-Mickey model hit rate & 90--98\,\% from 4\,m to 60\,cm, 87--94\,\% closer & 7,768 frames \\
-Mickey model score & median 0.6 (4\,m) to 0.8 (close) & 7,768 frames \\
-Box shape & 1.31 times as tall as wide, size jitter 2\,\% & 7,768 frames \\
+Mickey model hit rate & 87--99\,\% from 3.5\,m in; about 70\,\% at 4--5\,m (few frames) & 7,153 frames \\
+Mickey model score & median 0.5 beyond 3.5\,m, 0.78 at 2.5--3.5\,m, 0.82 nearer & 7,153 frames \\
+Box shape & 1.3--1.5 times as tall as wide, size jitter 2\,\% & 7,153 frames \\
 \midrule
 Spin slip & a spin turns $1 \pm 5\,\%$ of what the encoders say & assumed \\
 Heading drift driving & $3^\circ$ a metre & assumed \\
@@ -480,6 +484,24 @@ Each flat was run 10 times, for at most 8 simulated minutes, with the
 measured detector and with a weaker one that finds the doll only 60\,\% as
 often.
 
+A second set (Figure~\ref{fig:sim-big-flats}) is closer to a real flat: two
+$11 \times 10$\,ft rooms (335 $\times$ 305\,cm) and a
+$25 \times 12$\,ft living room (762 $\times$ 366\,cm). ROBU again starts in
+room A, and each run lasts at most 10 minutes:
+\begin{enumerate}
+  \setcounter{enumi}{6}
+  \item The big room in the middle, Mickey in the far small room C, about
+    12\,m away.
+  \item The same, with Mickey in the open in the big room, 6.5\,m from the
+    start.
+  \item The same, with Mickey behind a cabinet in the big room and other
+    furniture about.
+  \item Both small rooms off one long side of the big room, as bedrooms off
+    a living room; Mickey in the other bedroom.
+  \item The same, furnished.
+\end{enumerate}
+
+
 \begin{figure}[p]
 \centering
 \input{figures/sim_flats}
@@ -488,8 +510,17 @@ often.
 \label{fig:sim-flats}
 \end{figure}
 
-\paragraph{Results.} Table~\ref{tab:sim-results} gives the results and
-Figure~\ref{fig:sim-runs} shows three runs.
+\begin{figure}[p]
+\centering
+\input{figures/sim_big_flats}
+\caption{The five larger simulated flats: two $11 \times 10$\,ft rooms and a
+  $25 \times 12$\,ft room. Colours as in Figure~\ref{fig:sim-flats}.}
+\label{fig:sim-big-flats}
+\end{figure}
+
+\paragraph{Results.} Tables~\ref{tab:sim-results} and~\ref{tab:sim-big-results}
+give the results; Figures~\ref{fig:sim-runs} and~\ref{fig:sim-big-runs} show
+five runs.
 
 \begin{table}[ht]
 \centering
@@ -512,25 +543,50 @@ Flat & Detector & Found & Median s & Slowest s & First seen s & Metres & Collisi
 \begin{figure}[p]
 \centering
 \input{figures/sim_runs}
-\caption{Three simulated runs: ROBU's path (blue), where it ended (white
-  circle) and collisions ($\times$). (a) Mickey seen through the doorway
-  after the first turn round. (b) Eight minutes without leaving room A: the
-  direction memory sends ROBU back and forth across one room. (c) Found after
-  crossing between A and B several times.}
+\caption{Three simulated runs in the small flats: ROBU's path (blue), where
+  it ended (white circle) and collisions ($\times$). (a) Mickey seen through
+  the doorway after the first turn round. (b) Eight minutes without leaving
+  room A: the direction memory sends ROBU back and forth across one room.
+  (c) Found after crossing between A and B several times.}
 \label{fig:sim-runs}
+\end{figure}
+
+\begin{table}[ht]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrrrrrr@{}}
+\toprule
+Flat & Detector & Found & Median s & Slowest s & First seen s & Metres & Collisions & False & Explore legs & Look-behinds \\
+\midrule
+\csname @@input\endcsname figures/sim_big_results.tex
+\bottomrule
+\end{tabular}}
+\caption{The larger flats: ten runs per flat and detector, at most 600\,s
+  each. Columns as in Table~\ref{tab:sim-results}.}
+\label{tab:sim-big-results}
+\end{table}
+
+\begin{figure}[p]
+\centering
+\input{figures/sim_big_runs}
+\caption{Two simulated runs in the larger flats. (a) Mickey in the open
+  6.5\,m away: too far to be believed from room A, so ROBU found it only
+  after it had roamed into the big room. (b) Ten minutes in bedroom A: ROBU
+  never found the doorway, which opens off one end of the room's long wall.}
+\label{fig:sim-big-runs}
 \end{figure}
 
 What the runs show:
 \begin{itemize}
   \item \textbf{Seen through a doorway, the search works.} In flat 1 ROBU
-    looks, turns round, sees Mickey through the doorway up to 4\,m away,
-    turns to it, drives through and arrives. That took a median of 26\,s,
+    looks, turns round, sees Mickey through the doorway up to 3.5\,m away,
+    turns to it, drives through and arrives. That took a median of 39\,s,
     in all 10 runs.
-  \item \textbf{Out of sight, leaving the first room is mostly luck.} In the
-    other flats ROBU found Mickey in only 1 to 7 of 10 runs within 8 minutes,
-    and in the zig-zag flat it left room A in only half the runs. In those
-    flats it spent 60--75\,\% of the time roaming and about 18\,\% looking.
-    Three causes:
+  \item \textbf{Out of sight, leaving the first room is mostly luck.} In
+    flats 2 to 6 ROBU found Mickey in 0 to 6 of 10 runs within 8 minutes, and
+    in the zig-zag flat it never did: it left room A in only half the runs.
+    In those flats it spent about 70\,\% of the time roaming and 18\,\%
+    looking. Three causes:
     \begin{itemize}
       \item In a 3\,m room nearly every wall reads 200 to 300\,cm, so the
         room bonus for 200\,cm or more does not single out the doorway,
@@ -540,18 +596,32 @@ What the runs show:
       \item A 20\,s leg is about 8\,m: in a 3\,m room ROBU bounces between
         walls, and finds an 80\,cm doorway in a corner only by chance.
     \end{itemize}
+  \item \textbf{A bigger flat makes it worse.} In flats 7 to 11 ROBU found
+    Mickey in 1, 6, 2, 0 and 1 of 10 runs within 10 minutes. It spent about
+    70\,\% of the time in its start room (48\,\% in the furnished flat 11).
+    Where Mickey was in the far small room (flats 7, 10 and 11) ROBU reached
+    that room in only 2 of 30 runs. The big room does not help it find the
+    next doorway: from the middle of a 7.6\,m room every direction reads
+    open.
+  \item \textbf{Seen far away is not believed.} In flat 8 Mickey stands in
+    the open 6.5\,m away, beyond the 4.5\,m limit, and the model scores a doll
+    beyond 3.5\,m only about 0.5, under the 0.6 a far box needs. ROBU found
+    it only after roaming into the big room, which took a median of 100\,s;
+    it found it in 6 of 10 runs.
   \item \textbf{Detection is not what limits it.} The weaker detector changed
     little: ROBU recognised Mickey whenever it was in view and near.
   \item \textbf{Collisions: door frames, and walls met at a shallow angle.}
-    There were 34 collisions in the 60 runs with the measured detector.
+    There were 22 collisions in the 60 small-flat runs with the measured
+    detector, and 77 in the 50 larger-flat runs.
     \begin{itemize}
-      \item 23 came in obstacle avoidance's drives while roaming: clipping a
-        door frame while the sonar reads clear space beyond it, or running
-        nearly parallel to a wall, which sends the echo away. The sideways
+      \item Most came while roaming: 17 in the small flats and 65 in the
+        larger ones. They came in obstacle avoidance's drives, clipping a door
+        frame while the sonar reads clear space beyond it or running nearly
+        parallel to a wall, which sends the echo away, and in turns made
+        close to a wall or furniture (25 in the larger flats). The sideways
         glance sees the wall, but sometimes steers away too late.
-      \item 7 came while driving straight to Mickey seen through a doorway at
-        an angle: the straight line clips the door frame while the sonar
-        looks through the gap.
+      \item 7 in the larger flats came while turning to Mickey seen through
+        a doorway at an angle, close to the door frame.
     \end{itemize}
 \end{itemize}
 
@@ -586,10 +656,13 @@ depend on those details.
 The scenarios, measured models, runs and an animated replay are kept outside
 the repo, in \texttt{\textasciitilde/ROBU\_sims} on the Mac:
 \begin{itemize}
-  \item \texttt{run\_all.sh} runs every flat;
-  \item \texttt{summarize.py} prints the table;
+  \item \texttt{run\_all.sh} runs every flat: the small flats from
+    \texttt{scenarios/} into \texttt{runs/}, the larger ones from
+    \texttt{scenarios\_big/} into \texttt{runs\_big/};
+  \item \texttt{summarize.py runs} and \texttt{summarize.py runs\_big}
+    print the tables;
   \item \texttt{make\_doc\_figures.py} redraws this section's figures and
-    table.
+    tables.
 \end{itemize}
 One run is
 \texttt{./seek\_sim.exe <scenario.txt> <seed> <out.json> [seconds] [detector scale]}.
