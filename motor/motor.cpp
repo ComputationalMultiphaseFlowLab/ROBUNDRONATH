@@ -7,8 +7,8 @@
 #include <unistd.h>
 #include <termios.h>
 #include <cmath>
-#include "GPIOClass.h"
-#include "GOPIFun.h"
+#include "gpio_pin.h"
+#include "motor.h"
 #include <wiringPi.h>
 #include <softPwm.h>
 #include <Python.h>

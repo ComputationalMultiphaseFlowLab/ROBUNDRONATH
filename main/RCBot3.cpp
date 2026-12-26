@@ -127,8 +127,8 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <wiringPi.h>
-#include "../motor/GPIOClass.h"
-#include "../motor/GOPIFun.h"
+#include "../motor/gpio_pin.h"
+#include "../motor/motor.h"
 #include "../motor/wheel_lock.h"
 #include "../sensors/sonar.h"
 using namespace std;
@@ -305,7 +305,7 @@ static bool wifi_power_save_was_on()
 	pclose(p);
 	return on;
 }
-// GOPIFunDef.cpp expects every program to define sig_handler
+// Ctrl-C / SIGTERM: stop the loop (the motors stop and the pins are released on the way out)
 void sig_handler(int) { stop_requested = true; }
 
 // ---- camera servos: PCA9685 registers over I2C, with Adafruit ServoKit's exact angle math ----

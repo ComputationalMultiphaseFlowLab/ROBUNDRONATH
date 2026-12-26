@@ -25,7 +25,7 @@ VIDEO_OBJS = build/video_receiver.o build/yolox_detector.o
 # Programs and objects are built here, beside this Makefile (the programs find their files from here).
 
 # headers of the shared robot code (GPIO pins, motors, camera servos, sensors)
-ROBOT_HEADERS = motor/GPIOClass.h motor/GOPIFun.h
+ROBOT_HEADERS = motor/gpio_pin.h motor/motor.h
 
 CFLAGS=-O2 -g `pkg-config --cflags opencv`
 LDFLAGS=`pkg-config --libs opencv`
@@ -36,8 +36,8 @@ ROBU: RCBOT3 client GETBALL
 
 # --- Remote control ---
 # RCBot3 on ROBU + rc_remote3 on the controller: hold-to-drive with a watchdog and ramping
-RCBOT3: main/RCBot3.cpp build/GPIOClassDef.o build/GOPIFunDef.o $(ROBOT_HEADERS) motor/wheel_lock.h sensors/sonar.h
-	g++ -O2 build/GPIOClassDef.o build/GOPIFunDef.o -I/usr/include/python3.7/ main/RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
+RCBOT3: main/RCBot3.cpp build/gpio_pin.o build/motor.o $(ROBOT_HEADERS) motor/wheel_lock.h sensors/sonar.h
+	g++ -O2 build/gpio_pin.o build/motor.o -I/usr/include/python3.7/ main/RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
 REMOTE: main/rc_remote3.cpp $(VIDEO_OBJS) build/floor_vision.o vision/floor_vision.h vision/follow_target.h vision/detection_worker.h \
@@ -65,26 +65,26 @@ BURSTCAL: tools/burst_cal.cpp
 	g++ -O2 -Wall tools/burst_cal.cpp -lwiringPi -lpthread -o burst_cal.exe
 
 # straight_cal (on ROBU): measure the wheel power ratios for driving straight -> wheel_cal.txt
-STRAIGHTCAL: tools/straight_cal.cpp motor/wheel_lock.h sensors/sonar.h build/GPIOClassDef.o build/GOPIFunDef.o $(ROBOT_HEADERS)
-	g++ -O2 -Wall build/GPIOClassDef.o build/GOPIFunDef.o -I/usr/include/python3.7/ tools/straight_cal.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o straight_cal.exe
+STRAIGHTCAL: tools/straight_cal.cpp motor/wheel_lock.h sensors/sonar.h build/gpio_pin.o build/motor.o $(ROBOT_HEADERS)
+	g++ -O2 -Wall build/gpio_pin.o build/motor.o -I/usr/include/python3.7/ tools/straight_cal.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o straight_cal.exe
 
 # wheel_lock_sim (anywhere): try the straight lock on a model of ROBU
 WHEELSIM: tools/wheel_lock_sim.cpp motor/wheel_lock.h
 	g++ -std=c++17 -O2 -Wall tools/wheel_lock_sim.cpp -o wheel_lock_sim.exe
 
 # getball (on ROBU): find a ball with the camera and drive to it
-GETBALL: main/getball5.cpp build/GPIOClassDef.o build/GOPIFunDef.o build/vision2.o $(ROBOT_HEADERS) vision/vision.h
-	g++ build/GPIOClassDef.o build/GOPIFunDef.o build/vision2.o -I/usr/include/python3.7/ main/getball5.cpp $(CFLAGS) $(LDFLAGS) -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi -lpthread -o GETBALL.exe
+GETBALL: main/getball.cpp build/gpio_pin.o build/motor.o build/ball_finder.o $(ROBOT_HEADERS) vision/ball_finder.h
+	g++ build/gpio_pin.o build/motor.o build/ball_finder.o -I/usr/include/python3.7/ main/getball.cpp $(CFLAGS) $(LDFLAGS) -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi -lpthread -o GETBALL.exe
 
 
 # objects are rebuilt when a header they include changes (classes changed size before
 # without a rebuild, and old objects then disagreed with new programs)
-build/GPIOClassDef.o: motor/GPIOClassDef.cpp motor/GPIOClass.h | build
-	g++ -O2 -c motor/GPIOClassDef.cpp -o $@
-build/GOPIFunDef.o: motor/GOPIFunDef.cpp $(ROBOT_HEADERS) | build
-	g++ -O2 -c -I/usr/include/python3.7/ motor/GOPIFunDef.cpp -o $@
-build/vision2.o: vision/vision2.cpp $(ROBOT_HEADERS) vision/vision.h | build
-	g++  -c vision/vision2.cpp -I/usr/include/python3.7/ $(CFLAGS) $(LDFLAGS) -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi -o $@
+build/gpio_pin.o: motor/gpio_pin.cpp motor/gpio_pin.h | build
+	g++ -O2 -c motor/gpio_pin.cpp -o $@
+build/motor.o: motor/motor.cpp $(ROBOT_HEADERS) | build
+	g++ -O2 -c -I/usr/include/python3.7/ motor/motor.cpp -o $@
+build/ball_finder.o: vision/ball_finder.cpp $(ROBOT_HEADERS) vision/ball_finder.h | build
+	g++  -c vision/ball_finder.cpp -I/usr/include/python3.7/ $(CFLAGS) $(LDFLAGS) -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi -o $@
 
 
 # object files go in build/, the programs (*.exe) stay here beside their run-time files

@@ -8,9 +8,9 @@
 #include <unistd.h>
 #include <termios.h>
 #include <wiringPi.h>
-#include "../motor/GPIOClass.h"
-#include "../motor/GOPIFun.h"
-#include "vision.h"
+#include "../motor/gpio_pin.h"
+#include "../motor/motor.h"
+#include "ball_finder.h"
 
 #include <opencv2/opencv.hpp>
 #include <opencv2/highgui.hpp>

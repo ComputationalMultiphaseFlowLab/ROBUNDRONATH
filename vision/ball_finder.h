@@ -2,7 +2,7 @@
 #define VISION_H
 
 #include <iostream>
-#include "../motor/GPIOClass.h"
+#include "../motor/gpio_pin.h"
 #include <unistd.h>
 #include <errno.h>
 #include <stdio.h>
@@ -12,8 +12,8 @@
 #include <unistd.h>
 #include <termios.h>
 #include <wiringPi.h>
-#include "../motor/GPIOClass.h"
-#include "../motor/GOPIFun.h"
+#include "../motor/gpio_pin.h"
+#include "../motor/motor.h"
 
 #include <opencv2/opencv.hpp>
 #include <opencv2/highgui.hpp>

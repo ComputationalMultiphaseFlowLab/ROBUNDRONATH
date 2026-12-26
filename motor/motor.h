@@ -2,7 +2,7 @@
 #define GOPI_FUN_H
 
 #include <iostream>
-#include "GPIOClass.h"
+#include "gpio_pin.h"
 #include <Python.h>
 using namespace std;
 

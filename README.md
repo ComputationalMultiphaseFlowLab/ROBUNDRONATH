@@ -7,7 +7,7 @@ ultrasonic sensor), driven from a Mac.
 
 | Folder | What is in it |
 |---|---|
-| `main/` | The programs: `rc_remote3.cpp` (the remote, on the Mac), `RCBot3.cpp` (on ROBU), `getball5.cpp`; the remote's obstacle avoider, settings, input (gamepad, keys) and drawing (`remote_*.h`) |
+| `main/` | The programs: `rc_remote3.cpp` (the remote, on the Mac), `RCBot3.cpp` (on ROBU), `getball.cpp`; the remote's obstacle avoider, settings, input (gamepad, keys) and drawing (`remote_*.h`) |
 | `motor/` | Motor driver and robot hardware: GPIO pins, motor PWM, wheel encoders, camera head servos (`servo.py`), the encoder straight lock (`wheel_lock.h`) |
 | `sensors/` | Sensor drivers: the ultrasonic distance sensor (`sonar.h`; RCBot3 and straight_cal) |
 | `vision/` | Computer vision: YOLOX object detection and its thread (`detection_worker.h`), Follow Mickey, floor vision, getball's ball finder; the models in `vision/models/` |

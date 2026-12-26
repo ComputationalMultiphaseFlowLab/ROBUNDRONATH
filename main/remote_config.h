@@ -18,9 +18,9 @@ static const Uint32 RENDER_MS = 16;          // redraw at most about 60 times a 
                                              // video), and only when something shown has changed
 static const Uint32 REDRAW_MS = 1000;        // ... or at least this often
 static const Uint32 LINK_TIMEOUT_MS = 1000;  // no reply for this long: link shown as lost
-static const int SPEED_STEP = 25, SPEED_MIN = 300, SPEED_MAX = 500;   // as WHEEL_MAX_SPEED (GOPIFun.h)
+static const int SPEED_STEP = 25, SPEED_MIN = 300, SPEED_MAX = 500;   // as WHEEL_MAX_SPEED (motor.h)
 static const int GEAR_PWM[7] = {0, 380, 410, 440, 460, 480, 500};   // keys 1-6
-static const int MAX_BALANCE = 40;          // as WHEEL_BALANCE_MAX in GOPIFun.h on ROBU
+static const int MAX_BALANCE = 40;          // as WHEEL_BALANCE_MAX in motor.h on ROBU
 static const int BALANCE_POINTS = 5;         // as WHEEL_BALANCE_POINTS: +5 PWM per press
 static const double CAMERA_DEG_PER_S = 150;  // camera speed while i/k/j/l is held
 static const double CAMERA_TILT_DOWN_MAX = 129; // lowest the camera may look (larger tilt = down; 90 level),

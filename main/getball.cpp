@@ -8,15 +8,15 @@
 #include <termios.h>
 #include <wiringPi.h>
 #include <softPwm.h>
-#include "../motor/GPIOClass.h"
-#include "../motor/GOPIFun.h"
+#include "../motor/gpio_pin.h"
+#include "../motor/motor.h"
 #include <Python.h>
 
 #include <opencv2/opencv.hpp>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
 
-#include "../vision/vision.h"
+#include "../vision/ball_finder.h"
 using namespace std;
 
 void sig_handler(int sig);

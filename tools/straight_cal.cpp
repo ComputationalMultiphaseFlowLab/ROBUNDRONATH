@@ -37,7 +37,7 @@
 
 #include "../motor/wheel_lock.h"
 #include <wiringPi.h>
-#include "../motor/GOPIFun.h"
+#include "../motor/motor.h"
 #include "../sensors/sonar.h"
 #include <algorithm>
 #include <atomic>

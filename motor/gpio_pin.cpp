@@ -4,7 +4,7 @@
 #include <sstream>
 #include <fcntl.h>
 #include <unistd.h>
-#include "GPIOClass.h"
+#include "gpio_pin.h"
 #include <wiringPi.h>
 
 using namespace std;
