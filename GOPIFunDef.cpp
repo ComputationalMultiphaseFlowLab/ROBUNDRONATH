@@ -185,11 +185,25 @@ void GOPI::drive_pins(int direction)
 void GOPI::wheel_pwm(int power, int &left, int &right)
 {
 	int n = wheel_balance < 0 ? -wheel_balance : wheel_balance;
-	double ratio = pow(WHEEL_BALANCE_STEP, n);
-	double strong = power * ratio, weak = power;
-	if (strong > 1024) {          // keep the ratio when the stronger wheel hits full power
-		strong = 1024;
-		weak = 1024 / ratio;
+	double strong, weak;
+	if (power <= 0) {
+		strong = weak = 0;        // stopped: no power to either wheel, whatever the balance
+	} else if (balance_percent) {
+		double ratio = pow(WHEEL_BALANCE_STEP, n);
+		strong = power * ratio;
+		weak = power;
+		if (strong > 1024) {      // keep the ratio when the stronger wheel hits full power
+			strong = 1024;
+			weak = 1024 / ratio;
+		}
+	} else {
+		int diff = n * WHEEL_BALANCE_POINTS;
+		strong = power + diff;
+		weak = power;
+		if (strong > 1024) {      // keep the difference when the stronger wheel hits full power
+			strong = 1024;
+			weak = 1024 - diff > 0 ? 1024 - diff : 0;
+		}
 	}
 	int s = (int)(strong + 0.5), w = (int)(weak + 0.5);
 	left  = wheel_balance >= 0 ? s : w;

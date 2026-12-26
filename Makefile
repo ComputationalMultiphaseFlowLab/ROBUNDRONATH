@@ -36,7 +36,7 @@ RCBOT3: RCBot3.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS) whe
 	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
-REMOTE: rc_remote3.cpp $(VIDEO_OBJS) floor_vision.o floor_vision.h ride_log.h avoider.h
+REMOTE: rc_remote3.cpp $(VIDEO_OBJS) floor_vision.o floor_vision.h ride_log.h wheel_log.h avoider.h
 	$(CXX) -std=c++17 -O2 -Wall rc_remote3.cpp $(VIDEO_OBJS) floor_vision.o $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) -o rc_remote3.exe
 # tests on the Mac: replay recorded rides through the floor camera (ride_logs/<ride> [--search] [--dump dir]),
 # and obstacle avoidance against a simulated ROBU and room

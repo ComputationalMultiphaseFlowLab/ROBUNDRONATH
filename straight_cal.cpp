@@ -3,7 +3,7 @@
 //
 //  1. Starting power: both wheels' power rises slowly from 250 until each one turns (a few
 //     edges), ahead and then back the same way; ROBU moves a few cm.
-//  2. Ratios: at each power of the table (350 450 600 800 1024) ROBU drives ahead and then back
+//  2. Ratios: at each power of the table up to 500 (350-500 every 25) ROBU drives ahead and back
 //     exactly as far (so it ends where it started, and only ever reverses over floor it has just
 //     crossed), ramping like RCBot3, with the straight lock holding it straight on the encoders.
 //     Once the start is over (the caster has swung round) the power ratio the lock needed is the
@@ -405,7 +405,8 @@ int main(int argc, char** argv)
 
     // 2. ratios
     std::vector<int> powers;
-    for (int i = 0; i < WheelCal::NP; i++) powers.push_back(lock.cal.pwm[i]);
+    for (int i = 0; i < WheelCal::NP; i++)
+        if (lock.cal.pwm[i] <= WHEEL_MAX_SPEED) powers.push_back(lock.cal.pwm[i]);   // ROBU drives no faster
     if (!only.empty()) powers = only;
     double sums[2][WheelCal::NP] = {}, counts[2][WheelCal::NP] = {};
     for (int round = 0; round < repeats && !stop_requested; round++) {

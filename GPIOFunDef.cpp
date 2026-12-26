@@ -145,19 +145,19 @@ int getinput::power()
 		led = 380;
 	}
 	else if(dir == '2'){
-		led = 420;
+		led = 410;
 	}
 	else if(dir == '3'){
-		led = 460;
+		led = 440;
 	}
 	else if(dir == '4'){
-		led = 500;
+		led = 460;
 	}
 	else if(dir == '5'){
-		led = 700;
+		led = 480;
 	}
 	else if(dir == '6'){
-		led = 1024;
+		led = 500;
 	}
 	else {
 		led = 0;

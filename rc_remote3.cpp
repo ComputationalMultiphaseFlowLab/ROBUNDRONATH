@@ -6,7 +6,7 @@
 // released, speed, balance, camera) is sent at once, and the full state is repeated 20
 // times a second; RCBot3 stops by itself if those packets stop arriving.
 //
-//   Here:     make REMOTE && ./rc_remote3.exe [host] [port]        (defaults 192.168.1.11 9100)
+//   Here:     make REMOTE && ./rc_remote3.exe [host] [port]        (defaults 192.168.1.9 9100)
 //
 // At start the remote asks "Connect with ROBU? (y/n)". On y it starts RCBot3.exe on ROBU
 // over ssh (root@host, passwordless, in /root/AutoBot18; built first if needed) and waits
@@ -19,8 +19,8 @@
 //
 // Keys (same as RCBot2; the window must have focus):
 //   w a s d            drive while held (the last key pressed wins); release to stop
-//   up / down arrow    speed +/-25 (300-1024)       1-6  speed gears 380 420 460 500 700 1024
-//   left / right arrow wheel balance: left / right wheel +5% per press (up to 20 presses)
+//   up / down arrow    speed +/-25 (300-500)        1-6  speed gears 380 410 440 460 480 500
+//   left / right arrow wheel balance: left / right wheel +5 PWM per press (up to 40 presses)
 //   q                  reset wheel balance
 //   x                  system panel on / off (ROBU's Pi: CPU, RAM, temperature, power)
 //   h                  help: every key and gamepad binding (or click the Help button);
@@ -32,7 +32,10 @@
 //                      (object detection pauses while its boxes are hidden)
 //   r                  ride recording on / off (on at start): commands, telemetry, floor camera
 //                      results and camera frames in ride_logs/<date_time>/ on this computer
-//                      (ride_log.h). ROBU_RECORD=0 ./rc_remote3.exe starts with it off
+//                      (ride_log.h). ROBU_RECORD=0 ./rc_remote3.exe starts with it off.
+//                      Whatever r is, each wheel's power and encoder edges (RCBot3's ROBU3W, every
+//                      ~10 ms of driving) go to ride_logs/wheels_<date_time>.csv (wheel_log.h), to
+//                      learn how to drive straight (wheel_learn.py)
 //   f                  floor camera on / off: where the floor ends in each frame (floor_vision.h),
 //                      learnt against the ultrasonic sensor; once calibrated its distances go to
 //                      ROBU for obstacle avoidance (calibration kept in floor_cam.txt)
@@ -137,10 +140,11 @@
 #include "floor_vision.h"
 #include "follow_target.h"
 #include "ride_log.h"
+#include "wheel_log.h"
 #include "avoider.h"
 #include <deque>
 
-static const char* DEFAULT_HOST = "192.168.1.11";
+static const char* DEFAULT_HOST = "192.168.1.9";
 static const char* DEFAULT_PORT = "9100";
 static const Uint32 HEARTBEAT_MS = 50;       // full state at least 20 times a second
 static const Uint32 CAMERA_SEND_MS = 20;     // camera-only changes: at most 50 a second
@@ -148,10 +152,10 @@ static const Uint32 RENDER_MS = 16;          // redraw at most about 60 times a 
                                              // video), and only when something shown has changed
 static const Uint32 REDRAW_MS = 1000;        // ... or at least this often
 static const Uint32 LINK_TIMEOUT_MS = 1000;  // no reply for this long: link shown as lost
-static const int SPEED_STEP = 25, SPEED_MIN = 300, SPEED_MAX = 1024;
-static const int GEAR_PWM[7] = {0, 380, 420, 460, 500, 700, 1024};   // as RCBot2's e then 1-6
-static const int MAX_BALANCE = 20;          // as WHEEL_BALANCE_MAX in GOPIFun.h on ROBU
-static const double BALANCE_STEP = 1.05;     // as WHEEL_BALANCE_STEP: +5% per press
+static const int SPEED_STEP = 25, SPEED_MIN = 300, SPEED_MAX = 500;   // as WHEEL_MAX_SPEED (GOPIFun.h)
+static const int GEAR_PWM[7] = {0, 380, 410, 440, 460, 480, 500};   // as RCBot2's e then 1-6
+static const int MAX_BALANCE = 40;          // as WHEEL_BALANCE_MAX in GOPIFun.h on ROBU
+static const int BALANCE_POINTS = 5;         // as WHEEL_BALANCE_POINTS: +5 PWM per press
 static const double CAMERA_DEG_PER_S = 150;  // camera speed while i/k/j/l is held
 static const double CAMERA_TILT_DOWN_MAX = 129; // lowest the camera may look (larger tilt = down; 90 level),
                                                 // measured on ROBU 2026-12-25; RCBot3 enforces it too
@@ -1112,6 +1116,7 @@ int main(int argc, char** argv) {
     bool show_video = false, detecting = false;
     std::string dir = exe_dir();
     RideLog ride;   // recording of the drive, on this computer only (ride_log.h); r: on / off
+    WheelLog wheel_log(dir + "/ride_logs");   // every wheel sample, always (wheel_log.h): net thread only
     int ox = 0, win_w = PANEL_W, win_h = PANEL_H;   // the control panel sits right of the video
     int vid_w = VIDEO_W, vid_h = VIDEO_H;            // the video's size in the window (see below)
     bool video_waiting = true;                       // no frame since the camera came on
@@ -1372,6 +1377,10 @@ int main(int argc, char** argv) {
             ssize_t n;
             while (ready > 0 && (n = recv(sock, buf, sizeof(buf) - 1, MSG_DONTWAIT)) > 0) {
                 buf[n] = 0;
+                if (!strncmp(buf, "ROBU3W ", 7)) {   // wheel samples: to the file, not the main loop
+                    wheel_log.packet(buf, now);
+                    continue;
+                }
                 if (!strncmp(buf, "ROBU3T ", 7)) {
                     int d, l, r, cam, st, au, hp, ht, dg, dw;
                     double dist, wl, wr, cm;
@@ -2131,7 +2140,7 @@ int main(int argc, char** argv) {
         // window title carries the text
         char bal[40];
         if (balance == 0) snprintf(bal, sizeof(bal), "equal");
-        else snprintf(bal, sizeof(bal), "%s x%.2f", balance > 0 ? "left" : "right", pow(BALANCE_STEP, std::abs(balance)));
+        else snprintf(bal, sizeof(bal), "%s +%d", balance > 0 ? "left" : "right", std::abs(balance) * BALANCE_POINTS);
         // the straight lock: asked for here; "?" until ROBU's telemetry says it has it
         if (wheel_lock) strncat(bal, link && robu_lock ? " +lock" : " +lock?", sizeof(bal) - strlen(bal) - 1);
         const char* cam_text = !camera || !link ? "" : robu_cam == 1 ? "  camera on"
@@ -2340,10 +2349,10 @@ int main(int argc, char** argv) {
         triangle(ren, ox + 200, 150, ox + 145, 115, ox + 145, 185, shown_dir == 3); // right
         if (link && robu_auto) fill(ren, ox + 92, 132, 36, 36, 123, 44, 191);
         else fill(ren, ox + 92, 132, 36, 36, link ? 43 : 201, link ? 138 : 42, link ? 62 : 42);
-        fill(ren, ox + 240, 30, 190, 16, 222, 226, 230);            // speed 300-1024
+        fill(ren, ox + 240, 30, 190, 16, 222, 226, 230);            // speed 300-500
         if (stick_driving) {   // set speed pale, the stick's speed over it
             fill(ren, ox + 240, 30, (speed - SPEED_MIN) * 190 / (SPEED_MAX - SPEED_MIN) + 4, 16, 165, 201, 239);
-            fill(ren, ox + 240, 30, (drive_speed - SPEED_MIN) * 190 / (SPEED_MAX - SPEED_MIN) + 4, 16, 28, 126, 214);
+            fill(ren, ox + 240, 30, (std::min(drive_speed, SPEED_MAX) - SPEED_MIN) * 190 / (SPEED_MAX - SPEED_MIN) + 4, 16, 28, 126, 214);
         } else {
             fill(ren, ox + 240, 30, (speed - SPEED_MIN) * 190 / (SPEED_MAX - SPEED_MIN) + 4, 16, 28, 126, 214);
         }

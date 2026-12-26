@@ -48,7 +48,7 @@ struct Bot {
     }
 };
 
-// one drive of 1 m from a stop; mode 0: equal power, 1: fixed trim -2 (right +10%), 2: lock,
+// one drive of 1 m from a stop; mode 0: equal power, 1: fixed trim -10 (right +50 PWM, ~10% at 500; the old balance -2), 2: lock,
 // 3: lock without a calibration (as before straight_cal has run)
 static double DRIVE_MM = 1000, KP = -1, KI = -1;
 static double drive(int mode, double phi0, double slip, int power, bool ahead, WheelLock& cal_lock, double* peak)
@@ -71,7 +71,7 @@ static double drive(int mode, double phi0, double slip, int power, bool ahead, W
         if (pwm > power) pwm = power;
         int l, r;
         if (mode == 2) lock.power(now, (int)pwm, 0, b.edges(0), b.edges(1), l, r);
-        else lock.plain((int)pwm, mode == 1 ? -2 : 0, l, r);
+        else lock.plain((int)pwm, mode == 1 ? -10 : 0, l, r);
         for (int k = 0; k < 10; k++) b.step(0.001, l, r, ahead);
         now += 10;
     }
@@ -99,9 +99,9 @@ int main(int argc, char** argv)
         lock.cal.start_pwm[0][1] = lock.cal.start_pwm[1][1] = 380;
     }
     printf("slip %.2f; heading (deg, + left) after %.0f mm from a stop; caster starts at the angle given\n", slip, DRIVE_MM);
-    printf("%5s %6s %6s | %8s %8s %8s %8s | %s\n", "power", "dir", "caster", "equal", "trim -2", "lock", "no cal", "start peak (edges)");
+    printf("%5s %6s %6s | %8s %8s %8s %8s | %s\n", "power", "dir", "caster", "equal", "trim -10", "lock", "no cal", "start peak (edges)");
     double worst[4] = {0, 0, 0, 0};
-    for (int power : {400, 600, 1024})
+    for (int power : {400, 450, 500})
         for (int ahead = 1; ahead >= 0; ahead--)
             for (double deg : {-150.0, -60.0, 0.0, 60.0, 150.0}) {
                 double phi0 = deg * M_PI / 180, peak, p3, h[4];
@@ -112,7 +112,7 @@ int main(int argc, char** argv)
                 printf("%5d %6s %6.0f | %8.1f %8.1f %8.1f %8.1f | %+.1f\n", power, ahead ? "ahead" : "back", deg,
                        h[0], h[1], h[2], h[3], peak);
             }
-    printf("worst |heading|: equal %.1f, trim -2 %.1f, lock %.1f, lock without calibration %.1f deg\n",
+    printf("worst |heading|: equal %.1f, trim -10 %.1f, lock %.1f, lock without calibration %.1f deg\n",
            worst[0], worst[1], worst[2], worst[3]);
     return 0;
 }

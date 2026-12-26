@@ -46,8 +46,9 @@
 //   remote -> ROBU   "ROBU3 <seq> <dir> <speed> <balance> <pan> <tilt> <quit> [<camera> [<auto> [<snap> [<lock>]]]]"
 //                    (snap 1: the head goes nearly straight to pan/tilt instead of gliding: Follow Mickey;
 //                    lock 1: the straight lock, while the remote drives)
-//                    dir 0 stop, 1 forward, 2 left, 3 right, 4 backward; speed = PWM 0-1024;
-//                    balance as GOPI::wheel_balance (+n: left wheel 1.05^n x right, -n: right);
+//                    dir 0 stop, 1 forward, 2 left, 3 right, 4 backward; speed = PWM 0-500 (WHEEL_MAX_SPEED);
+//                    balance as GOPI::wheel_balance (+n: the left wheel n x 5 PWM more than the
+//                    right, -n: the right more; up to 40);
 //                    pan/tilt servo angles 0-180 (pan: larger = ROBU's left; tilt: larger = down,
 //                    held at CAMERA_TILT_DOWN_MAX or less);
 //                    quit 1 = stop and exit RCBot3; camera 1 = stream video to the remote;
@@ -77,6 +78,10 @@
 //                    (-1 none; why 1 its edge limit, 2 something close ahead); then <lock>
 //                    <lock_edges>: the straight lock 0 off, 1 on, 2 holding a straight drive, and
 //                    how far off it is (edges, + the right wheel behind; one edge ~2.2 degrees)
+//   ROBU -> remote   "ROBU3W <t0_ms> <el0> <er0> <dt>,<dir>,<base>,<pwm_l>,<pwm_r>,<del>,<der>,<balance>,<flags> ..."
+//                    wheel samples, about every 10 ms while ROBU drives and for WHEEL_TAIL_MS after it
+//                    stops, WHEEL_BATCH at a time: the power and encoder edges of each wheel, so the
+//                    remote can learn how to drive straight (wheel_log.h explains the fields)
 //   ROBU -> remote   "ROBU3S <cpu_pct> <load1> <ram_used_mb> <ram_total_mb> <temp_c> <throttled>
 //                    <wifi_dbm> <wifi_link> <uptime_s> <wifi_mbps> <tx_kbps> <rx_kbps> <ip> <ssid>"
 //                    once a second: ROBU's Pi (system panel). throttled = the firmware's
@@ -132,12 +137,16 @@ static const int DEFAULT_PORT  = 9100;
 static const int WATCHDOG_MS   = 300;    // stop when the remote has been silent this long
 static const int LOOP_MS       = 10;     // control loop period
 static const int TELEMETRY_MS  = 100;    // state, distance and wheel speeds to the remote
+static const int WHEEL_SAMPLE_MS = 10;   // wheel samples (ROBU3W) this often while driving ...
+static const int WHEEL_TAIL_MS   = 1000; // ... and this long after a stop (coasting)
+static const int WHEEL_BATCH     = 10;   // samples per packet (a packet stays under 512 bytes)
 static const int SYSTEM_MS     = 1000;
 static const int STALL_MS      = 800;    // a wheel powered this long without an encoder edge: stalled   // ROBU's Pi: CPU, RAM, temperature, power, Wi-Fi
 static const double PWM_MIN    = 300;    // below this the motors do not turn: ramps start and end here
 static const double RAMP_UP    = 3000;   // PWM units per second (300 -> 1024 in about 0.25 s)
 static const double RAMP_DOWN  = 8000;   // PWM units per second
-static const int MAX_BALANCE   = WHEEL_BALANCE_MAX;
+static const int MAX_BALANCE   = WHEEL_BALANCE_MAX;      // the remote's balance: steps of 5 PWM
+static const int BRAIN_MAX_BALANCE = WHEEL_BALANCE_PCT_MAX;   // obstacle avoidance's: steps of 5%
 static const double CAMERA_SMOOTH_S = 0.08;   // camera glides toward the remote's angles with this time
                                               // constant: late or bunched Wi-Fi packets and 1-degree steps
                                               // then give smooth motion instead of stop-and-go
@@ -550,6 +559,11 @@ int main(int argc, char** argv)
 	double still_pan = -1, still_tilt = -1;
 	double cur_pwm = 0;
 	unsigned int last_tick = millis(), last_telemetry = 0, last_system = 0;
+	// wheel samples for the remote (ROBU3W)
+	char wheel_msg[512];
+	int wheel_len = 0, wheel_n = 0;
+	unsigned wheel_t0 = 0, wheel_last = 0, wheel_moving = 0;
+	long wheel_el0 = 0, wheel_er0 = 0;
 	// health: command packets received / expected, telemetry numbering, ultrasound counts
 	unsigned int cmd_rx = 0, cmd_first = 0, cmd_newest = 0, tseq = 0;
 	bool cmd_counting = false;
@@ -612,8 +626,8 @@ int main(int argc, char** argv)
 					goal_ended = false;
 				}
 				brain_dir = (d >= 0 && d <= 4) ? d : 0;
-				brain_speed = sp < 0 ? 0 : sp > 1024 ? 1024 : sp;
-				brain_balance = bal < -MAX_BALANCE ? -MAX_BALANCE : bal > MAX_BALANCE ? MAX_BALANCE : bal;
+				brain_speed = sp < 0 ? 0 : sp > WHEEL_MAX_SPEED ? WHEEL_MAX_SPEED : sp;
+				brain_balance = bal < -BRAIN_MAX_BALANCE ? -BRAIN_MAX_BALANCE : bal > BRAIN_MAX_BALANCE ? BRAIN_MAX_BALANCE : bal;
 				brain_pan = bp < 0 ? 0 : bp > 180 ? 180 : bp;
 				brain_limit = lim;
 				brain_coast_ms = cms < 0 ? 0 : cms > 500 ? 500 : cms;
@@ -652,7 +666,7 @@ int main(int argc, char** argv)
 				break;
 			}
 			remote_dir = (dir >= 0 && dir <= 4) ? dir : 0;
-			remote_speed = speed < 0 ? 0 : speed > 1024 ? 1024 : speed;
+			remote_speed = speed < 0 ? 0 : speed > WHEEL_MAX_SPEED ? WHEEL_MAX_SPEED : speed;
 			(void)autoreq;   // obstacle avoidance now runs on the remote (ROBU3B)
 			if (balance < -MAX_BALANCE) balance = -MAX_BALANCE;
 			if (balance > MAX_BALANCE) balance = MAX_BALANCE;
@@ -729,12 +743,14 @@ int main(int argc, char** argv)
 			target_pan = brain_pan;
 			target_tilt = 90;   // the sensor looks level
 			pi.wheel_balance = brain_balance;   // its steering and the encoders' trim
+			pi.balance_percent = true;          // in steps of 5% (avoider.h), not the remote's 5 PWM
 		} else {
 			target_dir = remote_dir;
 			target_speed = remote_speed;
 			target_pan = remote_pan;
 			target_tilt = remote_tilt;
 			pi.wheel_balance = remote_balance;
+			pi.balance_percent = false;
 		}
 
 		// watchdog
@@ -853,6 +869,31 @@ int main(int argc, char** argv)
 				if (st && !stalled[i]) cout << (i ? "Right" : "Left") << " wheel stalled (no encoder edges)" << endl;
 				stalled[i] = st;
 			}
+		}
+
+		// wheel samples: power and edges of each wheel, while driving and just after (ROBU3W)
+		if (cur_dir != 0) wheel_moving = now;
+		if (have_remote && wheel_moving && now - wheel_moving <= (unsigned)WHEEL_TAIL_MS &&
+		    now - wheel_last >= (unsigned)WHEEL_SAMPLE_MS) {
+			long el = encoder_edges(LEFT_ENCODER_PIN), er = encoder_edges(RIGHT_ENCODER_PIN);
+			if (wheel_n == 0) {
+				wheel_t0 = now;
+				wheel_el0 = el;
+				wheel_er0 = er;
+				wheel_len = snprintf(wheel_msg, sizeof(wheel_msg), "ROBU3W %u %ld %ld", now, el, er);
+			}
+			int flags = (!remote_lock ? 0 : lock.active() ? 2 : 1) | (brain_on ? 4 : 0);
+			wheel_len += snprintf(wheel_msg + wheel_len, sizeof(wheel_msg) - wheel_len, " %u,%d,%d,%d,%d,%ld,%ld,%d,%d",
+			                      now - wheel_t0, cur_dir, (int)cur_pwm, out_l, out_r, el - wheel_el0, er - wheel_er0,
+			                      pi.wheel_balance, flags);
+			wheel_last = now;
+			if (++wheel_n >= WHEEL_BATCH || wheel_len > (int)sizeof(wheel_msg) - 60) {
+				sendto(sock, wheel_msg, wheel_len, 0, (struct sockaddr*)&peer, sizeof(peer));
+				wheel_n = 0;
+			}
+		} else if (wheel_n > 0 && (now - wheel_moving > (unsigned)WHEEL_TAIL_MS || !have_remote)) {
+			if (have_remote) sendto(sock, wheel_msg, wheel_len, 0, (struct sockaddr*)&peer, sizeof(peer));
+			wheel_n = 0;   // the tail after a stop is over: what is left goes now
 		}
 
 		// telemetry

@@ -12,8 +12,8 @@
 //    (the ride logs of 2026-12-25 show up to 7 edges either way in the first 0.6 s).
 //    During the start it allows a bigger correction, and it boosts the lagging wheel instead of
 //    cutting the leading one (cutting a wheel near the dead zone would stop it).
-//    The wheel balance (D-pad, arrow keys) still steers: with the lock on it asks for that ratio
-//    of wheel speeds, and the lock holds it.
+//    The wheel balance (D-pad, arrow keys; steps of 5 PWM) still steers: with the lock on it asks
+//    for that ratio of wheel speeds, and the lock holds it.
 //
 // No hardware here: RCBot3 and straight_cal give it the edge counts and write the PWM values it
 // returns; wheel_lock_sim tests it on the Mac.
@@ -26,17 +26,26 @@
 #include <cstring>
 
 static const char*  WHEEL_CAL_FILE      = "wheel_cal.txt";
-static const double WHEEL_LOCK_STEP     = 1.05;   // as WHEEL_BALANCE_STEP: one balance step, 5%
+static const int    WHEEL_LOCK_POINTS   = 5;      // as WHEEL_BALANCE_POINTS: one balance step, 5 PWM
 static const double WHEEL_LOCK_MM_EDGE  = 5.1;    // 65 mm wheel, 40 edges a turn
 static const double WHEEL_LOCK_DEG_EDGE = 2.2;    // heading change for one edge more on one wheel
 
 struct WheelCal
 {
-    static const int NP = 5;
-    int pwm[NP] = {350, 450, 600, 800, 1024};   // straight_cal measures at these powers
+    static const int NP = 8;
+    int pwm[NP] = {350, 375, 400, 425, 450, 475, 500, 1024};   // straight_cal measures at these
+                                 // powers up to 500 (ROBU drives at most 500 since 2026-12-26; the
+                                 // ride logs resolve the ratio every 25 PWM there). An older file's
+                                 // entries go to the nearest power.
     double ratio[2][NP];                         // [0 ahead, 1 back]: right PWM / left PWM, equal speeds
     int start_pwm[2][2] = {{0, 0}, {0, 0}};      // [ahead/back][left, right]: lowest PWM that starts
                                                  // the wheel turning (0: not measured)
+    int top_pwm[2] = {0, 0};   // [ahead/back]: the power past which the weaker motor (the right one)
+                               // gets no faster (0: none). The ride logs of 2026-12-26 show the
+                               // right wheel stuck near 105 edges/s from about 520 ahead and 505
+                               // back while the left one kept speeding up: more power there only
+                               // turns ROBU. With the lock on, no wheel gets more than this; the
+                               // other one comes down instead, so both still turn alike.
     double edge_ratio = 1.0;   // right edges per left edge when ROBU goes straight: 1 unless the
                                // wheels differ in size (set by hand after a drive along a tape line)
     bool loaded = false;
@@ -86,6 +95,8 @@ struct WheelCal
             int p, l, r;
             double v;
             if (sscanf(line, "edge_ratio %lf", &v) == 1 && v > 0.8 && v < 1.25) edge_ratio = v;
+            else if (sscanf(line, "top %15s %d", word, &p) == 2)
+                top_pwm[strcmp(word, "back") == 0 ? 1 : 0] = p > 0 ? p : 0;
             else if (sscanf(line, "start %15s %d %d", word, &l, &r) == 3) {
                 int d = strcmp(word, "back") == 0 ? 1 : 0;
                 start_pwm[d][0] = l;
@@ -105,10 +116,12 @@ struct WheelCal
         fprintf(f, "# wheel_cal.txt (written by %s): wheel power ratios for driving straight (wheel_lock.h)\n", by);
         fprintf(f, "# <ahead|back> <pwm> <right pwm / left pwm for equal wheel speeds>\n");
         fprintf(f, "# start <ahead|back> <left> <right>: lowest pwm that starts each wheel\n");
+        fprintf(f, "# top <ahead|back> <pwm>: no wheel gets more with the lock on (0: no limit)\n");
         fprintf(f, "# edge_ratio: right edges per left edge going straight (wheel sizes; by hand)\n");
         fprintf(f, "edge_ratio %.3f\n", edge_ratio);
         for (int d = 0; d < 2; d++)
             fprintf(f, "start %s %d %d\n", d ? "back" : "ahead", start_pwm[d][0], start_pwm[d][1]);
+        for (int d = 0; d < 2; d++) fprintf(f, "top %s %d\n", d ? "back" : "ahead", top_pwm[d]);
         for (int d = 0; d < 2; d++)
             for (int i = 0; i < NP; i++) fprintf(f, "%s %d %.4f\n", d ? "back" : "ahead", pwm[i], ratio[d][i]);
         fclose(f);
@@ -157,7 +170,7 @@ public:
     bool active() const { return on_; }
 
     // The two PWM values for power `base` (from the ramp) and wheel balance `balance` (steps of
-    // 5%, + = left faster; 0 = straight), from the edge counts now.
+    // 5 PWM, + = left faster; 0 = straight), from the edge counts now.
     void power(unsigned now, int base, int balance, long el, long er, int& left, int& right)
     {
         if (!on_ || base <= 0) {
@@ -168,7 +181,7 @@ public:
         long dl = el - last_el_, dr = er - last_er_;
         double dt = (now - last_t_) / 1000.0;
         last_el_ = el; last_er_ = er; last_t_ = now;
-        double want = cal.edge_ratio * pow(WHEEL_LOCK_STEP, -balance);   // right edges per left edge
+        double want = cal.edge_ratio * steer_ratio(base, balance);   // right edges per left edge
         e_ += want * dl - dr;   // + : the right wheel is behind
         bool starting = in_start(now, el, er);
         if (starting && fabs(e_) > fabs(peak_start_)) peak_start_ = e_;
@@ -191,7 +204,7 @@ public:
             learned_ = true;
         }
 
-        double r = cal.at(d_, base) * pow(WHEEL_LOCK_STEP, -balance) * exp(u_);
+        double r = cal.at(d_, base) * steer_ratio(base, balance) * exp(u_);
         split(base, r, left, right);
         // a powered wheel gets at least what starts it, and a margin (both then start together;
         // a carpet or a low battery needs more than the measurement)
@@ -203,10 +216,22 @@ public:
         if (right > max_pwm) right = max_pwm;
     }
 
+    // the right/left ratio a balance asks for at power base: +n gives the left n x 5 PWM more
+    static double steer_ratio(int base, int balance)
+    {
+        if (base <= 0 || balance == 0) return 1;
+        double diff = (balance < 0 ? -balance : balance) * WHEEL_LOCK_POINTS;
+        return balance > 0 ? base / (base + diff) : (base + diff) / base;
+    }
     // as GOPI::wheel_pwm: without the lock (balance only)
     void plain(int base, int balance, int& left, int& right) const
     {
-        split(base, pow(WHEEL_LOCK_STEP, -balance), left, right);
+        int diff = (balance < 0 ? -balance : balance) * WHEEL_LOCK_POINTS;
+        double strong = base + diff, weak = base;
+        if (base <= 0) strong = weak = 0;
+        else if (strong > max_pwm) { strong = max_pwm; weak = max_pwm - diff > 0 ? max_pwm - diff : 0; }
+        left = (int)(balance >= 0 ? strong : weak);
+        right = (int)(balance >= 0 ? weak : strong);
     }
 
     // what it is doing, for telemetry and the remote
@@ -228,15 +253,16 @@ private:
     {
         return now - t0_ < (unsigned)start_ms || (el - el0_) < start_edges || (er - er0_) < start_edges;
     }
-    // ratio r = right / left; the weaker side gets `base` (never less), the stronger more;
-    // if that passes full power, both come down keeping the ratio
+    // ratio r = right / left; the weaker side gets `base`, the stronger more; if that passes
+    // the top power (cal.top_pwm, else full power), both come down keeping the ratio
     void split(int base, double r, int& left, int& right) const
     {
         double l = base, rr = base;
         if (r >= 1) rr = base * r;
         else l = base / r;
-        double top = l > rr ? l : rr;
-        if (top > max_pwm) { l *= max_pwm / top; rr *= max_pwm / top; }
+        double most = l > rr ? l : rr;
+        double limit = cal.top_pwm[d_] > 0 && cal.top_pwm[d_] < max_pwm ? cal.top_pwm[d_] : max_pwm;
+        if (most > limit) { l *= limit / most; rr *= limit / most; }
         left = (int)(l + 0.5);
         right = (int)(rr + 0.5);
     }

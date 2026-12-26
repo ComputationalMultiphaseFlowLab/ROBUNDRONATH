@@ -28,7 +28,7 @@ void sig_handler(int sig);
 bool ctrl_c_pressed = false;
 
 // Remote control over TCP.
-// "RCBot2.exe <port>" waits for a TCP client (for example nc 192.168.1.11 <port>) to
+// "RCBot2.exe <port>" waits for a TCP client (for example nc 192.168.1.9 <port>) to
 // connect on <port> and puts the connection on stdin, so its keys go through the same
 // getinput code as the keyboard. With no port, RCBot2 reads the keyboard as before.
 // For proper hold-to-drive from another computer, use RCBot3 with rc_remote3.
@@ -256,7 +256,7 @@ const int UP_ARROW = 15, DOWN_ARROW = 16;
 const int RESET_KEY = 10, ESC_KEY = 17;   // q, Esc
 // Camera keys work directly (no camera mode): i up, k down, j left, l right, m centre.
 const int CAMERA_KEY = 11;   // c: used to enter camera mode
-const int SPEED_STEP = 25, SPEED_MIN = 300, SPEED_MAX = 1024;   // 1024 = full power
+const int SPEED_STEP = 25, SPEED_MIN = 300, SPEED_MAX = WHEEL_MAX_SPEED;   // 500 (GOPIFun.h)
 
 void print_balance(GOPI &pi, int power)
 {
@@ -266,9 +266,8 @@ void print_balance(GOPI &pi, int power)
 	if (n == 0)
 		printf("Wheel balance: equal (PWM left %d, right %d)\n", left, right);
 	else
-		printf("Wheel balance: %s wheel = %.2f x %s (PWM left %d, right %d)\n",
-		       pi.wheel_balance > 0 ? "left" : "right", pow(WHEEL_BALANCE_STEP, n),
-		       pi.wheel_balance > 0 ? "right" : "left", left, right);
+		printf("Wheel balance: %s wheel +%d PWM (PWM left %d, right %d)\n",
+		       pi.wheel_balance > 0 ? "left" : "right", n * WHEEL_BALANCE_POINTS, left, right);
 	fflush(stdout);
 }
 
@@ -347,7 +346,7 @@ int main (int argc, char** argv)
 	double distance;
 	long double halt_time;
 
-	power = 1024;	
+	power = SPEED_MAX;	
 	halt_time = 0.3;
 	
 	struct sigaction sig_struct;
@@ -393,8 +392,9 @@ int main (int argc, char** argv)
 	std::cin>>control_mode;
 	// control_mode = 2;
 	if(control_mode == continuous_control){
-		std::cout<<"Enter speed:\n"<<endl;
+		std::cout<<"Enter speed (up to "<<SPEED_MAX<<"):\n"<<endl;
 		std::cin>>power;
+		if (power > SPEED_MAX) { power = SPEED_MAX; cout << "Speed=" << power << " (the most)" << endl; }
 	}
 	if(control_mode == burst_control){
 		//std::cout<<"Enter halt time in seconds:\n"<<endl;
@@ -411,6 +411,7 @@ int main (int argc, char** argv)
 		
 		if(direction == 5 ){
 			power = input.power();
+			if (power > SPEED_MAX) power = SPEED_MAX;
 			direction=input.direction();
 		}
 

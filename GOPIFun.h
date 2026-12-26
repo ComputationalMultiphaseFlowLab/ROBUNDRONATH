@@ -9,10 +9,16 @@ using namespace std;
 // Wheel encoder inputs (BCM; checked on the robot by turning each wheel by hand)
 const int LEFT_ENCODER_PIN = 5, RIGHT_ENCODER_PIN = 6;
 
-// Manual wheel balance: each step gives one wheel 5% more power than the other (compounding),
-// up to WHEEL_BALANCE_MAX steps (1.05^20 = 2.65x)
+// Manual wheel balance: each step gives one wheel WHEEL_BALANCE_POINTS more PWM than the other
+// (out of 1024), up to WHEEL_BALANCE_MAX steps (40 x 5 = 200 PWM).
+const int WHEEL_BALANCE_POINTS = 5;
+const int WHEEL_BALANCE_MAX = 40;
+// Obstacle avoidance (RCBot3's ROBU3B steps) still steers in steps of 5% (compounding), up to
+// WHEEL_BALANCE_PCT_MAX steps: its steering and trim were tuned that way (avoider.h).
 const double WHEEL_BALANCE_STEP = 1.05;
-const int WHEEL_BALANCE_MAX = 20;
+const int WHEEL_BALANCE_PCT_MAX = 20;
+static const int WHEEL_MAX_SPEED = 500;   // the most power RCBot2/RCBot3 drive at (2026-12-26: above about
+                                          // 520 the right wheel gets no faster, so ROBU only turns)
 
 /* Bot movement functions
  */
@@ -64,9 +70,11 @@ private:
 	void drive_pins(int direction);   // 1-4 drive (prints the direction), anything else: all off
 
 public:
-	// Manual wheel balance: 0 = same power to both wheels (default).
-	// +n: left wheel gets WHEEL_BALANCE_STEP^n x the right wheel's power; -n: right gets it x left.
+	// Wheel balance: 0 = same power to both wheels (default).
+	// +n: the left wheel gets n x WHEEL_BALANCE_POINTS more PWM than the right; -n: the right more.
+	// With balance_percent (obstacle avoidance's steps): +n gives the left WHEEL_BALANCE_STEP^n x the right.
 	int wheel_balance = 0;
+	bool balance_percent = false;
 	void wheel_pwm(int power, int &left, int &right);   // the two PWM values for a power
 	void set_power(int power);                          // write both PWM pins
 	void set_wheels(int left, int right);               // write each wheel's PWM (no balance applied)
