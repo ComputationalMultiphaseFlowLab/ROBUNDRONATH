@@ -387,6 +387,12 @@ int main(int argc, char** argv) {
     vector<Rec> rec;
     struct MapSnap { double t, offset; vector<int> stale; vector<int> room; };
     vector<MapSnap> maps;
+    // Find Mickey's floor map (explore_map.h) every 5 s: cells as k * 16 + bits (1 seen lately, 2 blocked,
+    // 4 free, 8 driven over), ROBU's place on it and the goal; frame: the true start place and the turn
+    // from the map's frame to the world's (its encoder heading at the start)
+    struct FloorSnap { double t, x, y, h; bool ok; double gx, gy, wx, wy; vector<int> cells; };
+    vector<FloorSnap> fsnaps;
+    double f_x0 = 0, f_y0 = 0, f_rot = 0, last_fsnap = -10;
     double t_first_seen = -1, t_first_confirm = -1, t_arrive = -1, arrive_true_dist = -1;
     int false_confirms = 0; bool truth_vis_now = false, was_confirmed = false;
     unsigned arrived_since = 0;
@@ -418,6 +424,7 @@ int main(int argc, char** argv) {
                 started = true; last_done = t.done; mac_pings = t.pings;
                 follow.toggle(mnow);   // Follow Mickey on (Find Mickey uses it)
                 seeker.start(mnow, t.ms);
+                f_x0 = robu.x; f_y0 = robu.y; f_rot = robu.th * 180 / M_PI - seeker.heading_;
             }
             bool f = t.pings != mac_pings; mac_pings = t.pings;
             if (t.done >= 0 && t.done != last_done) { last_done = t.done; seeker.robu_done(t.done, t.why, mnow, t.ms); }
@@ -481,6 +488,19 @@ int main(int argc, char** argv) {
                 rec.push_back({now / 1000.0, robu.x, robu.y, robu.th * 180 / M_PI, (int)lround(robu.cam), (int)lround(robu.tilt), code,
                                avoider.code(), truth_vis_now, follow.seen(mac(now), SEEK_SEEN_MS), robu.sample, follow.distance_cm()});
             }
+            if (now / 1000.0 - last_fsnap >= 5) {
+                last_fsnap = now / 1000.0;
+                unsigned mn = mac(now);
+                const ExploreMap& fm = seeker.map_;
+                FloorSnap f{now / 1000.0, seeker.x_, seeker.y_, seeker.heading_, seeker.plan_.ok, seeker.plan_.gx, seeker.plan_.gy,
+                            seeker.plan_.wx, seeker.plan_.wy, {}};
+                for (int k = 0; k < MAP_N * MAP_N; k++) {
+                    int b = (fm.seen[k] && mn - fm.seen[k] < MAP_SEEN_KEEP_MS ? 1 : 0) | (fm.occ[k] >= MAP_OCC_BLOCKED ? 2 : 0) |
+                            (fm.occ[k] < 0 ? 4 : 0) | (fm.visited[k] ? 8 : 0);
+                    if (b) f.cells.push_back(k * 16 + b);
+                }
+                fsnaps.push_back(f);
+            }
             if (now / 1000.0 - last_map >= 0.5) {
                 last_map = now / 1000.0;
                 MapSnap m; m.t = now / 1000.0;
@@ -528,7 +548,14 @@ int main(int argc, char** argv) {
         for (size_t j = 0; j < m.room.size(); j++) fprintf(o, "%s%d", j ? "," : "", m.room[j]);
         fprintf(o, "]]");
     }
-    fprintf(o, "]}\n");
+    fprintf(o, "],\n\"fmap\":{\"frame\":[%.1f,%.1f,%.2f],\"cell\":%.0f,\"n\":%d,\"snaps\":[", f_x0, f_y0, f_rot, MAP_CELL_CM, MAP_N);
+    for (size_t i = 0; i < fsnaps.size(); i++) {
+        auto& f = fsnaps[i];
+        fprintf(o, "%s\n[%.1f,%.1f,%.1f,%.1f,%d,%.0f,%.0f,%.0f,%.0f,[", i ? "," : "", f.t, f.x, f.y, f.h, f.ok ? 1 : 0, f.gx, f.gy, f.wx, f.wy);
+        for (size_t j = 0; j < f.cells.size(); j++) fprintf(o, "%s%d", j ? "," : "", f.cells[j]);
+        fprintf(o, "]]");
+    }
+    fprintf(o, "]}}\n");
     fclose(o);
     printf("%s seed %d: %s in %.1f s (first sighting %.1f s), %.1f m, collisions %d, false sightings %d, rooms",
            argv[1], seed, found_it ? "FOUND" : "not found", found_it ? t_arrive : now / 1000.0, t_first_confirm, robu.travelled / 100,

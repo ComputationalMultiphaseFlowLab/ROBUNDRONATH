@@ -14,7 +14,14 @@
 //             degrees), each held SEEK_DWELL_MS once the head is there: ~4 s
 //   SPIN      not found: the head ahead, then ROBU turns SEEK_SPIN_DEG (looking all the while, the
 //             view sweeping), then LOOK again: all the way round in ~10 s
-//   ROAM      still not found: explore. ROBU keeps a map of which directions (by its encoder heading,
+//   ROAM      still not found: explore. ROBU keeps a map of the floor (explore_map.h, from the encoders):
+//             where it has been, what the sensor found free or blocked, and which floor the camera has
+//             looked at from near enough to see the doll. After each LOOK it goes toward the nearest
+//             floor not looked at lately, by a way round what is blocked: a straight drive of up to
+//             2 m (the straight lock; stopped by the sensor, then DETOUR), or only a turn and a LOOK if
+//             that floor is in view range. Stuck in one small place for a minute (furniture all
+//             round), it goes back to where it last found open room. With no such floor left (or the
+//             map unsure) it explores by directions as before: a map of which directions (by its encoder heading,
 //             in SEEK_BIN_DEG bins) it has looked at and when, and how much room LOOK's sensor found
 //             each way. After each LOOK: behind not looked at for SEEK_REAR_STALE_S, turn round and
 //             LOOK there; else turn toward the direction looked at least lately, preferring long room
@@ -53,10 +60,12 @@
 #ifndef MICKEY_SEEKER_H
 #define MICKEY_SEEKER_H
 #include "avoider.h"
+#include "explore_map.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <string>
 
@@ -113,7 +122,8 @@ static const double   SEEK_LOST_SIDE_DEG = 80;   // ... if it went further aside
 static const unsigned SEEK_REACQUIRE_MS = 1500;  // Follow Mickey's head searching near where the doll went
                                                  // this long, not finding it: LOOK, from that side
 static const double   SEEK_OVERSHOOT_DEG = 6;    // a spin turns this much more than asked, to start with
-static const double   SEEK_OVERSHOOT_MAX_DEG = 20;   // (learned from each turn, each way: small spins
+static const double   SEEK_OVERSHOOT_MAX_DEG = 30;   // (learned from each turn, each way: small spins;
+                                                 // on tile right turns needed more than 20)
                                                  // overshoot most, never reaching the speed RCBot3's
                                                  // coasting estimate is for)
 static const double   SEEK_SPIN_DEG     = 180;   // not seen all round the head's reach: turn round, once,
@@ -151,7 +161,16 @@ static const double   SEEK_HINT_CLOSER_CM = 50;
 static const double   SEEK_HINT_SAME_DEG = 20;   // (this close) ...
 static const unsigned SEEK_HINT_FORGET_MS = 60000;   // ... within this long: something else that looks like it
 static const double   SEEK_HINT_STOP_CM = 35;    // driving closer: ROBU stops by itself on a reading under this
+static const double   SEEK_MAP_STOP_CM  = 45;    // driving toward floor not seen yet: on this (more room for a spin)
 static const unsigned SEEK_HINT_GO_MS   = 9000;  // ... and the drive ends after this long at most
+static const double   SEEK_MAP_BUMP_CM  = 30;    // a wall on the floor map this close ahead stops a straight drive
+static const double   SEEK_MOVED_DEG    = 8;     // there, the doll's direction moving this much ...
+static const unsigned SEEK_MOVED_MS     = 800;   // ... within this long before it left the view (or its size
+static const double   SEEK_MOVED_FILL   = 1.6;   // changing this many times): carried away, not too close
+static const unsigned SEEK_ESCAPE_MS    = 60000; // exploring this long all within ...
+static const double   SEEK_ESCAPE_BOX_CM = 100;  // ... a square this wide: boxed in; back to where LOOK found
+static const double   SEEK_ESCAPE_FROM_CM = 150; // this much room, at least this far away
+static const unsigned SEEK_DRIVE_VIEW_MS = 300;  // driving with the head ahead: the floor ahead looked at this often
 static const unsigned SEEK_ROAM_MIN_MS  = 1000;  // roaming at least this long before a sighting counts
 static const unsigned SEEK_DETOUR_MIN_MS = 5000; // going round something at least this long ...
 static const unsigned SEEK_DETOUR_MAX_MS = 12000;// ... and at most this long
@@ -202,6 +221,13 @@ public:
     // the head is this one's to aim (pan, tilt); else Follow Mickey's
     bool owns_head() const { return head_mine_; }
     double heading() const { return heading_; }   // ROBU's encoder heading (degrees, left +; for the ride log)
+    double pos_x() const { return x_; }           // ROBU's place on the map (cm, from the encoders)
+    double pos_y() const { return y_; }
+    const ExploreMap& floor_map() const { return map_; }
+    // the map as a picture (px x px, BGR): what has been looked at, ROBU, the goal, the doll
+    void draw_map(cv::Mat& img, int px, unsigned now) const {
+        map_.render(img, px, x_, y_, heading_, now, plan_.ok ? &plan_ : nullptr, doll_known_, doll_x_, doll_y_);
+    }
     // ROBU not turning or driving (Follow Mickey's stuck-camera check is only right then)
     bool body_still() const { return st_ == LOOK || st_ == ARRIVED || st_ == REACQUIRE; }
     void view(const DollView& in) {
@@ -215,6 +241,15 @@ public:
         }
         bool new_sighting = v.meas_t != v_.meas_t && v.seen;
         v_ = v;
+        if (new_sighting && v.meas_t) {
+            sights_[sight_n_++ % SEEK_SIGHTS] = {v.meas_t, v.meas_pan, v.meas_tilt, v.fill};
+            if (v.dist > 0 && st_ != SPIN && st_ != ALIGN) {   // where it is on the map
+                double a = (heading_ + v.meas_pan - 90) * M_PI / 180;
+                doll_x_ = x_ + v.dist * cos(a);
+                doll_y_ = y_ + v.dist * sin(a);
+                doll_known_ = true;
+            }
+        }
         if (v.seen) {
             last_seen_ = v.at;
             seen_mm_ = odo_mm_;
@@ -246,8 +281,15 @@ public:
         backed_off_ = false;
         spin_backed_ = false;
         explore_turn_ = false;
-        hint_leg_ = false;
+        hint_leg_ = map_leg_ = map_look_ = false;
         hint_n_ = 0;
+        map_.clear();
+        x_ = y_ = 0;
+        plan_ = ExploreMap::Plan();
+        crumbs_.clear();
+        escaped_at_ = 0;
+        doll_known_ = false;
+        sight_n_ = 0;
         for (auto& c : chased_) c.n = c.all = 0;
         no_drive_until_ = 0;
         std::fill(seen_at_, seen_at_ + SEEK_BINS, 0u);
@@ -265,6 +307,7 @@ public:
         if (av_.on()) av_.stop("Find Mickey off");
         av_.max_power = AUTO_MAX_POWER;   // as obstacle avoidance (RT) wants it
         av_.head_still_moving = false;
+        av_.locked = false;
         say("off: %s\n", why);
         st_ = OFF;
         dir = 0;
@@ -300,10 +343,21 @@ public:
     void step(unsigned now, unsigned rms, bool fresh, double cm, unsigned ping_t, long el, long er,
               double head, int motor_dir) {
         rms_ = rms;
+        double head_before = hp_;
         hp_ = head;
+        map_.tick(now);
         av_.step(rms, fresh, cm, ping_t, el, er, head, motor_dir);   // also keeps its odometry going
         odometry(now, el, er, motor_dir);
         if (st_ == OFF) return;
+        // the map: each reading with the head still and ROBU not turning; the floor ahead while driving
+        bool turning = (motion_ == 2 || motion_ == 3) && now - last_edge_ < 150;
+        if (fresh && cm > 0 && !turning && fabs(head - head_before) < 2) map_.sonar(x_, y_, heading_ + head - 90, cm);
+        if (fresh && cm > 0 && fabs(head - 90) < 5) ahead_cm_ = cm;
+        if ((st_ == ROAM || st_ == DETOUR || st_ == HINTGO) && motion_ == 1 && now - last_edge_ < 150 &&
+            fabs(head - 90) < 5 && now - drive_view_at_ >= SEEK_DRIVE_VIEW_MS) {
+            drive_view_at_ = now;
+            map_.view(x_, y_, heading_, SEEK_VIEW_HALF_DEG, view_range(ahead_cm_, MAP_VIEW_DRIVE_CM), now);
+        }
         // no word from the camera: hold still until it comes back, then look again
         if (!v_.at || now - v_.at > SEEK_VIDEO_MS) {
             if (!waiting_) {
@@ -347,6 +401,8 @@ public:
             if (fresh && cm > 0 && fabs(head - pan) <= 3) {   // the room each side, for turning round,
                 double& side = pan > 90 ? room_left_ : room_right_;
                 side = std::min(side, cm);
+                look_room_max_ = std::max(look_room_max_, cm);
+                pan_cm_ = pan_cm_ < 0 ? cm : std::min(pan_cm_, cm);   // this pan's reading (the camera sees no further)
                 int b = bin_of(heading_ + head - 90);   // and each way, for exploring
                 room_cm_[b] = room_at_[b] >= since_ && room_at_[b] ? std::min(room_cm_[b], cm) : cm;
                 room_at_[b] = now ? now : 1;
@@ -354,6 +410,8 @@ public:
             if (fabs(hp_ - pan) > 3) scan_at_ = now;   // its dwell counts once the head is there
             else if (now - scan_at_ >= SEEK_DWELL_MS) {
                 mark_seen(heading_ + pan - 90, now);   // looked at that way: not there
+                map_.view(x_, y_, heading_ + pan - 90, SEEK_VIEW_HALF_DEG, view_range(pan_cm_, MAP_VIEW_CM), now);
+                pan_cm_ = -1;
                 if (++scan_i_ >= SEEK_SCAN_N) { after_look(now); break; }
                 scan_at_ = now;
                 pan = SEEK_SCAN_PAN[scan_order_[scan_i_]];
@@ -374,7 +432,7 @@ public:
         case ALIGN:   // the head held still
             dir = turn_deg_ > 0 ? 2 : 3;
             speed = AUTO_TURN_POWER;
-            if (explore_turn_ && confirmed(now)) { explore_turn_ = hint_leg_ = false; rest(N_DECIDE, now, true); }
+            if (explore_turn_ && confirmed(now)) { explore_turn_ = hint_leg_ = map_leg_ = map_look_ = false; rest(N_DECIDE, now, true); }
             else if (in_state >= 3000) { if (explore_turn_) explored(now); else aligned(now); }
             break;
         case APPROACH: approach(now, fresh, cm, head); break;
@@ -403,7 +461,11 @@ public:
                 leave_since_ = turn_since_ = 0;
                 if (now - last_seen_ > SEEK_ARRIVED_LOST_MS) {
                     double p = predicted();
-                    if (!backed_off_ && close(now)) {   // too close to be recognised: back off and look
+                    if (moved_off()) {   // it was carried away (its direction or size changing as it left)
+                        say("Mickey was moved: finding it where it went\n");
+                        rotated_ = false;
+                        reacquire(now);
+                    } else if (!backed_off_ && close(now)) {   // too close to be recognised: back off and look
                         backed_off_ = true;
                         say("Mickey too close to see: backing off %.0f cm\n", SEEK_BACKOFF_CM);
                         rest(N_BACKOFF, now, true);
@@ -455,9 +517,13 @@ public:
             tilt = 90;
             lock = true;
             loose_stop = true;
-            stop_cm = SEEK_HINT_STOP_CM;
+            stop_cm = map_drive_ ? SEEK_MAP_STOP_CM : SEEK_HINT_STOP_CM;
             if (fabs(head - 90) < 5) mark_seen(heading_, now);
             if (in_state >= SEEK_ROAM_MIN_MS && confirmed(now)) { say("Mickey seen\n"); rest(N_DECIDE, now); }
+            else if (map_.wall_ahead(x_, y_, heading_, SEEK_MAP_BUMP_CM)) {
+                say("a wall on the floor map just ahead: stopping, looking from here\n");
+                rest(N_LOOK, now);
+            }
             else if (in_state >= SEEK_HINT_GO_MS) rest(N_LOOK, now);
             break;
         case ROAM: case DETOUR: {
@@ -476,7 +542,7 @@ public:
             limit_edges = av_.limit_edges;
             coast_ms = av_.coast_ms;
             stop_cm = av_.stop_cm;
-            lock = false;
+            lock = av_.dir == 1 || av_.dir == 4;   // straight on the wheel calibration; its balance steers
             if (av_.goal != av_goal_) { av_goal_ = av_.goal; goal++; }   // each of its steps one of ours
             unsigned min_ms = st_ == ROAM ? SEEK_ROAM_MIN_MS : SEEK_DETOUR_MIN_MS;
             if (in_state >= min_ms && confirmed(now)) {
@@ -526,6 +592,19 @@ private:
     double room_cm_[SEEK_BINS] = {};                               // and the room LOOK's sensor found that way
     unsigned leg_ms_ = SEEK_ROAM_LOOK_MS, no_drive_until_ = 0;
     double odo_mm_ = 0, seen_mm_ = 0;   // driven forward so far (mm); as of the last sighting
+    // the floor map and ROBU's place on it (cm, from the encoders); the present goal; the doll's last place
+    ExploreMap map_;
+    double x_ = 0, y_ = 0;
+    ExploreMap::Plan plan_;
+    bool map_leg_ = false, map_look_ = false, map_drive_ = false, doll_known_ = false;
+    double doll_x_ = 0, doll_y_ = 0, look_room_max_ = 0, pan_cm_ = -1, ahead_cm_ = -1;
+    unsigned drive_view_at_ = 0, escaped_at_ = 0;
+    struct Crumb { unsigned t; double x, y, room; };   // where each LOOK was, and the most room it found
+    std::deque<Crumb> crumbs_;
+    struct Sight { unsigned t; double pan, tilt, fill; };   // the last measured sightings
+    static constexpr int SEEK_SIGHTS = 16;
+    Sight sights_[SEEK_SIGHTS] = {};
+    int sight_n_ = 0;
     // hints: the last few (world direction, distance, when); directions driven toward lately
     struct Hint { double world, dist; unsigned t; };
     static constexpr int SEEK_HINT_KEEP = 12;
@@ -594,6 +673,12 @@ private:
         int sl = (motion_ == 2 || motion_ == 4) ? -1 : 1, sr = (motion_ == 3 || motion_ == 4) ? -1 : 1;
         heading_ += AUTO_DEG_PER_EDGE / 2 * (sr * dr - sl * dl);
         if (sl > 0 && sr > 0) odo_mm_ += AUTO_MM_PER_EDGE * (dl + dr) / 2.0;
+        if (sl == sr && (dl || dr)) {   // ahead or back: the place on the map
+            double ds = sl * AUTO_MM_PER_EDGE * (dl + dr) / 2.0 / 10, a = heading_ * M_PI / 180;
+            x_ += ds * cos(a);
+            y_ += ds * sin(a);
+            if (st_ != OFF) map_.visit(x_, y_);
+        }
         if (dl || dr) last_edge_ = now;
     }
     bool confirmed(unsigned now) const {
@@ -641,10 +726,11 @@ private:
         case N_ROAM: roam(now); break;
         case N_HINTGO:   // straight that way, the head ahead and level (the sensor sees what is in the way)
             enter(HINTGO, now, true);
-            hint_leg_ = false;
             lock = true;
             loose_stop = true;
-            stop_cm = SEEK_HINT_STOP_CM;
+            map_drive_ = map_leg_;
+            hint_leg_ = map_leg_ = false;
+            stop_cm = map_drive_ ? SEEK_MAP_STOP_CM : SEEK_HINT_STOP_CM;
             limit_edges = hint_go_cm_ * 10 / AUTO_MM_PER_EDGE;
             break;
         case N_BACKOFF:
@@ -816,10 +902,14 @@ private:
         scan_i_ = 0;
         scan_at_ = now;
         room_left_ = room_right_ = 1e9;
+        look_room_max_ = 0;
+        pan_cm_ = -1;
         pan = SEEK_SCAN_PAN[scan_order_[0]];
         tilt = SEEK_SCAN_TILT;
     }
     void after_look(unsigned now) {
+        crumbs_.push_back({now ? now : 1, x_, y_, look_room_max_});
+        while (crumbs_.size() > 300) crumbs_.pop_front();
         if (!rotated_) {
             rotated_ = true;
             say("not in view: turning round to look\n");
@@ -865,6 +955,7 @@ private:
     // not found in any direction from here: where to look next
     void explore(unsigned now) {
         if (now < no_drive_until_) { begin_look(now); return; }   // not driving for now: look again
+        if (map_explore(now)) return;
         if (stale_s(heading_ + 180, 60, now) > SEEK_REAR_STALE_S) {   // the scans see only the front
             say("not in front: turning round to look behind\n");
             start_spin(now);
@@ -880,7 +971,8 @@ private:
             if (score > best_score) { best_score = score; best = world; best_room = r; best_stale = st; }
         }
         double turn = wrap180(best - heading_);
-        hint_leg_ = false;
+        hint_leg_ = map_leg_ = map_look_ = false;
+        plan_.ok = false;
         leg_ms_ = best_room >= SEEK_ROOM_LONG_CM ? SEEK_LONG_LEG_MS : best_room >= SEEK_ROOM_MID_CM ? SEEK_ROAM_LOOK_MS : SEEK_SHORT_LEG_MS;
         std::string room = best_room < 0 ? "room unknown" : best_room >= 499 ? "open" : std::to_string((int)best_room) + " cm of room";
         std::string when = best_stale >= SEEK_STALE_MAX_S ? "not looked at yet"
@@ -894,10 +986,104 @@ private:
             roam(now);
         }
     }
-    void explored(unsigned now) {   // turned the way to explore (or toward a hint): drive it
+    void explored(unsigned now) {   // turned the way to explore (or toward a hint): drive it, or look
         explore_turn_ = false;
-        if (hint_leg_) { pan = 90; tilt = 90; rest(N_HINTGO, now, true); }
+        if (map_look_) { map_look_ = false; pan = SEEK_SCAN_PAN[0]; tilt = SEEK_SCAN_TILT; rest(N_LOOK, now, true); }   // (rested: the turn measured)
+        else if (map_leg_) map_go(now);
+        else if (hint_leg_) { pan = 90; tilt = 90; rest(N_HINTGO, now, true); }
         else rest(N_ROAM, now, true);
+    }
+    // a leg toward floor not seen yet: straight (the lock), the head ahead and level; it stops on the sonar
+    // (SEEK_MAP_STOP_CM) or on a wall the map knows just ahead (walls met at a slant give the sonar no echo)
+    void map_go(unsigned now) {
+        pan = 90;
+        tilt = 90;
+        rest(N_HINTGO, now, true);
+    }
+    // the map's way on: the nearest floor not looked at lately (or, boxed in, back to open room).
+    // False if the map has nowhere to go
+    bool map_explore(unsigned now) {
+        if (plan_.ok) {   // the last goal: reached or looked at by now; if still not seen, not again soon
+            int gi, gj;
+            if (ExploreMap::cell(plan_.gx, plan_.gy, gi, gj)) map_.mark_tried(gi, gj, now);
+        }
+        ExploreMap::Plan p;
+        Crumb back;
+        if (boxed_in(now, back)) {
+            p = map_.plan(x_, y_, now, back.x, back.y);
+            if (p.ok) {
+                escaped_at_ = now;
+                say("boxed in here for %u s: back to open floor (%.0f cm of room) %.0f cm away\n", SEEK_ESCAPE_MS / 1000,
+                    std::min(back.room, 999.0), hypot(back.x - x_, back.y - y_));
+            }
+        }
+        if (!p.ok) p = map_.plan(x_, y_, now);
+        if (!p.ok) { plan_.ok = false; return false; }
+        plan_ = p;
+        bool look = p.look_only && !escaped_at_recent(now);
+        double tx = look ? p.gx : p.wx, ty = look ? p.gy : p.wy;
+        double turn = wrap180(atan2(ty - y_, tx - x_) * 180 / M_PI - heading_), go = hypot(tx - x_, ty - y_);
+        hint_leg_ = false;
+        rotated_ = true;
+        if (look || go < 25) {   // in view range: turn to it and look
+            say("looking at floor not seen yet: %.0f cm away, %.0f degrees %s\n", hypot(p.gx - x_, p.gy - y_), fabs(turn),
+                turn > 0 ? "left" : "right");
+            map_leg_ = false;
+            if (fabs(turn) > SEEK_ALIGN_DEG) { map_look_ = true; explore_turn_ = true; align(now, turn, SEEK_SCAN_TILT); }
+            else begin_look(now);
+            return true;
+        }
+        hint_go_cm_ = go;
+        map_leg_ = true;
+        map_look_ = false;
+        say("exploring: floor not seen yet %.0f cm away (%d cells): driving %.0f cm, %.0f degrees %s\n", p.path_cm,
+            p.unseen, go, fabs(turn), turn > 0 ? "left" : "right");
+        if (fabs(turn) > SEEK_ALIGN_DEG) { explore_turn_ = true; align(now, turn, 90); }
+        else { explore_turn_ = false; map_go(now); }
+        return true;
+    }
+    // how far the camera's look counts on the map: to the sensor's reading that way (a wall it did not
+    // mark still stops the view), no echo (a wall at a slant, or open): MAP_NO_ECHO_VIEW_CM
+    static double view_range(double cm, double most) {
+        if (cm <= 0 || cm >= 450) return std::min(most, MAP_NO_ECHO_VIEW_CM);
+        return std::min(most, cm + MAP_CELL_CM / 2);
+    }
+    bool escaped_at_recent(unsigned now) const { return escaped_at_ && now - escaped_at_ < 2000; }
+    // every LOOK of the last SEEK_ESCAPE_MS (and ROBU now) within a SEEK_ESCAPE_BOX_CM square: boxed in.
+    // back: the latest LOOK place before then, SEEK_ESCAPE_FROM_CM or more away, with long room
+    bool boxed_in(unsigned now, Crumb& back) const {
+        if (crumbs_.empty() || now - crumbs_.front().t < SEEK_ESCAPE_MS) return false;
+        if (escaped_at_ && now - escaped_at_ < SEEK_ESCAPE_MS) return false;
+        double x0 = x_, x1 = x_, y0 = y_, y1 = y_;
+        for (const Crumb& c : crumbs_)
+            if (now - c.t < SEEK_ESCAPE_MS) { x0 = std::min(x0, c.x); x1 = std::max(x1, c.x); y0 = std::min(y0, c.y); y1 = std::max(y1, c.y); }
+        if (x1 - x0 > SEEK_ESCAPE_BOX_CM || y1 - y0 > SEEK_ESCAPE_BOX_CM) return false;
+        const Crumb* best = nullptr;
+        for (auto it = crumbs_.rbegin(); it != crumbs_.rend(); ++it) {
+            double d = hypot(it->x - x_, it->y - y_);
+            if (d < SEEK_ESCAPE_FROM_CM) continue;
+            if (it->room >= SEEK_ROOM_LONG_CM) { best = &*it; break; }
+            if (!best || d > hypot(best->x - x_, best->y - y_)) best = &*it;
+        }
+        if (!best) return false;
+        back = *best;
+        return true;
+    }
+    // the doll carried away: its direction or size changing over the last moments it was seen
+    bool moved_off() const {
+        if (sight_n_ < 3) return false;
+        const Sight& last = sights_[(sight_n_ - 1) % SEEK_SIGHTS];
+        double p0 = 1e9, p1 = -1e9, t0 = 1e9, t1 = -1e9, f0 = 1e9, f1 = 0;
+        int n = 0;
+        for (int i = 0; i < std::min(sight_n_, SEEK_SIGHTS); i++) {
+            const Sight& s = sights_[i];
+            if (last.t - s.t > SEEK_MOVED_MS) continue;
+            n++;
+            p0 = std::min(p0, s.pan); p1 = std::max(p1, s.pan);
+            t0 = std::min(t0, s.tilt); t1 = std::max(t1, s.tilt);
+            f0 = std::min(f0, s.fill); f1 = std::max(f1, s.fill);
+        }
+        return n >= 3 && (p1 - p0 > SEEK_MOVED_DEG || t1 - t0 > SEEK_MOVED_DEG || (f0 > 0 && f1 / f0 > SEEK_MOVED_FILL));
     }
     void start_spin(unsigned now) {   // the head ahead first (ROBU still), then the spin (head still)
         spin_left_ = room_left_ >= room_right_;
@@ -963,6 +1149,8 @@ private:
             fabs(turn), turn > 0 ? "left" : "right", dist, hint_go_cm_);
         if (av_.on()) av_.stop("going closer to something like Mickey");
         hint_leg_ = true;
+        map_leg_ = map_look_ = false;
+        plan_.ok = false;
         rotated_ = true;   // not found there: no turning round, explore on
         if (fabs(turn) > SEEK_ALIGN_DEG) {
             explore_turn_ = true;
@@ -980,6 +1168,7 @@ private:
         enter(s, now, true);
         av_.max_power = SEEK_ROAM_POWER;
         av_.head_still_moving = true;   // its head never moves while ROBU does
+        av_.locked = true;              // the straight lock keeps it straight: no trim of its own
         if (!av_.on()) av_.start(rms_, s == ROAM);   // on ROBU's clock, as its steps; roaming: straight on
                                                   // the way chosen (going round something: scan first)
         av_goal_ = av_.goal;

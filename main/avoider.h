@@ -113,6 +113,8 @@ public:
     // driving ahead, ROBU stops by itself when a reading straight ahead is under stop_cm
     int goal = 1, coast_ms = 0;
     int max_power = AUTO_MAX_POWER;         // driving in the open (Find Mickey's roaming: slower)
+    bool locked = false;                    // ROBU's straight lock holds it straight (Find Mickey): no trim, the
+                                            // balance only steers
     bool head_still_moving = false;         // never turn the head while ROBU moves (Find Mickey): its
                                             // glances aside and rolling looks stop ROBU first
     double limit_edges = 0, stop_cm = 0;
@@ -244,7 +246,7 @@ public:
             if (head_still_moving && fabs(head - 90) > 2) { dir = 0; since = now; break; }   // the head ahead first
             dir = 4;
             speed = AUTO_BACKUP_POWER;
-            balance = trim;
+            balance = locked ? 0 : trim;
             if (backup_from - travel >= AUTO_BACKUP_MM || in_state >= 1200) rest(N_BACKED, now);
             break;
         }
@@ -663,7 +665,7 @@ private:
             if (arcing) {
                 double left = arc_goal - (heading - arc_from);
                 if (left * arc_goal <= 0 || fabs(left) < 3) { arcing = arc_rounding = false; steer = 0; }
-            } else if (now - since >= (unsigned)AUTO_TRIM_SETTLE_MS && wl + wr >= 20) {
+            } else if (!locked && now - since >= (unsigned)AUTO_TRIM_SETTLE_MS && wl + wr >= 20) {
                 double err = (double)(wl - wr) / (wl + wr);
                 if (err > AUTO_TRIM_TOL && trim > AUTO_TRIM_INIT - AUTO_TRIM_RANGE) trim--;
                 else if (err < -AUTO_TRIM_TOL && trim < AUTO_TRIM_INIT + AUTO_TRIM_RANGE) trim++;
@@ -672,7 +674,7 @@ private:
             trim_er = er;
             last_trim = now;
         }
-        balance = trim + steer;
+        balance = (locked ? 0 : trim) + steer;
         // the rolling look: each side in turn, the sonar's reading there kept
         if (probe) {
             speed = AUTO_MIN_POWER;

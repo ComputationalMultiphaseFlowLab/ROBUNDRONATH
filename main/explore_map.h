@@ -1,0 +1,366 @@
+// explore_map.h: Find Mickey's map of the floor (mickey_seeker.h), in ROBU's own encoder frame
+// (x, y in cm from where Find Mickey was switched on; heading 0 = ROBU's heading then, left +).
+//
+// A grid of MAP_CELL_CM cells holds, for each:
+//   occ      what the sonar says: free (rays passed through it) or blocked (an echo came from it),
+//            as a small log-odds count (an echo counts more than a pass: thin chair legs)
+//   seen     when the camera last looked at it from within MAP_VIEW_CM with nothing in between:
+//            the doll there would have been seen (0: never)
+//   visited  ROBU has driven over it
+// plan() finds where to look next: the nearest floor not seen lately (frontier exploration,
+// Yamauchi 1997, with "seen by the camera" as the goal instead of "seen by the sensor"), and the
+// way there on the grid (Dijkstra; cells next to blocked ones avoided). The encoders drift (spins
+// slip a few percent), so seen cells count only for MAP_SEEN_KEEP_MS and the map is coarse.
+// render() draws it (the remote's map, the ride recording's map images).
+#ifndef EXPLORE_MAP_H
+#define EXPLORE_MAP_H
+#include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <queue>
+#include <vector>
+
+static const int      MAP_N          = 128;     // cells a side (25.6 m), Find Mickey's start in the middle
+static const double   MAP_CELL_CM    = 20;
+static const int      MAP_OCC_FREE   = -1;      // a sonar ray through a cell
+static const int      MAP_OCC_HIT    = 4;       // an echo from it
+static const int      MAP_OCC_MIN    = -20, MAP_OCC_MAX = 12;   // (a low top: a doorway filled by doorpost echoes clears)
+static const int      MAP_OCC_BLOCKED = 3;      // this or more: blocked
+static const double   MAP_CONE_DEG   = 7;       // the sonar cone's half width counted (HC-SR04: about 15)
+static const double   MAP_SONAR_FAR_CM = 250;   // rays mark free up to this (beyond: too wide a cone)
+static const double   MAP_NO_ECHO_CM = 60;      // no echo (open, or a wall met at a slant: the sound glances off):
+                                                // free only this far
+static const double   MAP_NO_ECHO_VIEW_CM = 120;   // ... and the camera's look counts this far
+static const double   MAP_BUMP_HALF_CM = 14;    // the map's bumper, and a leg's corridor: half ROBU's width (10 cm) and a margin
+static const double   MAP_ROOMY_HALF_CM = 26;   // ... a leg with room either side, preferred
+static const double   MAP_VIEW_CM    = 250;     // ROBU still: the doll is recognised this far (the Mickey model
+                                                // on ROBU's frames: 87-99% from 3.5 m in)
+static const double   MAP_VIEW_DRIVE_CM = 150;  // driving (blur, fewer looks)
+static const unsigned MAP_SEEN_KEEP_MS = 300000;   // a seen cell counts this long (the encoders drift)
+static const unsigned MAP_OCC_KEEP_MS = 120000;    // what the sonar said of a cell counts this long: the encoders'
+                                                   // heading drifts (spins slip; 31 turns in 12 min on 2026-12-26),
+                                                   // and an old wall, put in the wrong place, would block a way that
+                                                   // is open or open one that is not
+static const int      MAP_GOAL_MIN_UNSEEN = 6;  // a goal: an unseen cell with this many unseen in its 5 x 5
+static const double   MAP_PLAN_MAX_CM = 2000;   // goals searched this far along the way
+static const double   MAP_LEG_MAX_CM  = 150;    // one straight drive toward a goal at most this long
+static const double   MAP_UNKNOWN_COST = 2.5;   // unknown cells cost this much more than known free ones
+static const int      MAP_UNKNOWN_STEPS = 2;    // a way may cross at most this many unknown cells (frontier exploration:
+                                                // to the edge of the floor known free, not through walls not yet heard)
+static const unsigned MAP_RETRY_MS    = 120000; // a goal gone to but not seen (in the way): not again this long
+
+struct ExploreMap {
+    int8_t occ[MAP_N * MAP_N];
+    uint32_t heard[MAP_N * MAP_N];   // when the sonar (or ROBU's wheels) last said anything of the cell
+    uint32_t now_ = 1;               // the map's clock: the latest time it was given
+    uint32_t seen[MAP_N * MAP_N];
+    uint8_t visited[MAP_N * MAP_N];
+    uint32_t tried[MAP_N * MAP_N];   // a goal gone to (or looked at) and still not seen: when (not again soon)
+
+    ExploreMap() { clear(); }
+    void clear() {
+        memset(occ, 0, sizeof(occ));
+        memset(heard, 0, sizeof(heard));
+        now_ = 1;
+        memset(seen, 0, sizeof(seen));
+        memset(visited, 0, sizeof(visited));
+        memset(tried, 0, sizeof(tried));
+    }
+    // the goal at i, j (and the cells round it) was gone to: not a goal again for MAP_RETRY_MS unless seen
+    void mark_tried(int i, int j, unsigned now) {
+        for (int dj = -1; dj <= 1; dj++)
+            for (int di = -1; di <= 1; di++)
+                if (i + di >= 0 && j + dj >= 0 && i + di < MAP_N && j + dj < MAP_N) tried[at(i + di, j + dj)] = now ? now : 1;
+    }
+    bool was_tried(int i, int j, unsigned now) const {
+        uint32_t t = tried[at(i, j)];
+        return t && now - t < MAP_RETRY_MS;
+    }
+    // the cell at x, y (cm); false off the map
+    static bool cell(double x, double y, int& i, int& j) {
+        i = (int)floor(x / MAP_CELL_CM) + MAP_N / 2;
+        j = (int)floor(y / MAP_CELL_CM) + MAP_N / 2;
+        return i >= 0 && j >= 0 && i < MAP_N && j < MAP_N;
+    }
+    static double cx(int i) { return (i - MAP_N / 2 + 0.5) * MAP_CELL_CM; }
+    static double cy(int j) { return (j - MAP_N / 2 + 0.5) * MAP_CELL_CM; }
+    static int at(int i, int j) { return j * MAP_N + i; }
+    // what the sonar says of cell k now: nothing once it is MAP_OCC_KEEP_MS old
+    int o(int k) const { return heard[k] && now_ - heard[k] < MAP_OCC_KEEP_MS ? occ[k] : 0; }
+    // a cell about to be told something new: an old count is dropped first
+    int8_t& fresh(int k) {
+        if (!(heard[k] && now_ - heard[k] < MAP_OCC_KEEP_MS)) occ[k] = 0;
+        heard[k] = now_;
+        return occ[k];
+    }
+    void tick(unsigned now) { if (now) now_ = now; }
+    bool blocked(int i, int j) const { return o(at(i, j)) >= MAP_OCC_BLOCKED; }
+    bool known_free(int i, int j) const { return o(at(i, j)) < 0; }
+    bool is_seen(int i, int j, unsigned now) const {
+        uint32_t s = seen[at(i, j)];
+        return s && now - s < MAP_SEEN_KEEP_MS;
+    }
+
+    void visit(double x, double y) {
+        int i, j;
+        if (!cell(x, y, i, j)) return;
+        visited[at(i, j)] = 1;
+        int8_t& c = fresh(at(i, j));
+        c = (int8_t)std::max(MAP_OCC_MIN, std::min((int)c, -4));   // ROBU stood there: free
+    }
+    // a sonar reading cm (no echo: >= 450) from x, y toward world_deg
+    void sonar(double x, double y, double world_deg, double cm) {
+        if (cm <= 0) return;
+        bool echo = cm < 450;
+        double free_to = echo ? std::min(cm - MAP_CELL_CM / 2, MAP_SONAR_FAR_CM) : MAP_NO_ECHO_CM;
+        double a = world_deg * M_PI / 180;
+        // nothing in the cone came nearer than the echo: free along its middle and either side (a doorway
+        // narrower than the cone gets its echo from a doorpost, put in the doorway: passes clear it again)
+        int marked[96], nm = 0;
+        for (int d = -1; d <= 1; d++) {
+            double b = a + d * MAP_CONE_DEG * M_PI / 180, c = cos(b), s = sin(b);
+            for (double r = 12; r <= free_to; r += MAP_CELL_CM / 2) {
+                int i, j;
+                if (!cell(x + r * c, y + r * s, i, j)) break;
+                int k = at(i, j);
+                bool dup = false;
+                for (int m = 0; m < nm && !dup; m++) dup = marked[m] == k;
+                if (dup) continue;
+                if (nm < 96) marked[nm++] = k;
+                if (!echo && o(k) > 0) continue;   // no echo (often a wall met at a slant): a wall heard stays
+                int8_t& c = fresh(k);
+                c = (int8_t)std::max(MAP_OCC_MIN, c + MAP_OCC_FREE);
+            }
+        }
+        if (!echo || cm > MAP_SONAR_FAR_CM) return;
+        for (int d = -1; d <= 1; d++) {   // the echo's place, and either side within the cone
+            double b = a + d * MAP_CONE_DEG * M_PI / 180;
+            int i, j;
+            if (!cell(x + cm * cos(b), y + cm * sin(b), i, j)) continue;
+            int8_t& c = fresh(at(i, j));
+            c = (int8_t)std::min(MAP_OCC_MAX, c + (d ? 1 : MAP_OCC_HIT));   // the cone's sides: less sure
+        }
+    }
+    // the camera looked toward world_deg (+- half_deg) from x, y: cells out to range_cm, up to the
+    // first blocked one, are seen
+    void view(double x, double y, double world_deg, double half_deg, double range_cm, unsigned now) {
+        tick(now);
+        uint32_t t = now ? now : 1;
+        for (double d = -half_deg; d <= half_deg + 0.01; d += 3) {
+            double a = (world_deg + d) * M_PI / 180, c = cos(a), s = sin(a);
+            for (double r = 0; r <= range_cm; r += MAP_CELL_CM / 2) {
+                int i, j;
+                if (!cell(x + r * c, y + r * s, i, j)) break;
+                seen[at(i, j)] = t;
+                if (o(at(i, j)) > 0) break;   // any sign of a wall: what is behind it is not seen
+            }
+        }
+    }
+
+    // a wall on the map within cm ahead of x, y going world_deg, in a corridor ROBU's width: a bumper from the map,
+    // for drives the sonar can miss (a wall met at a slant gives no echo)
+    bool wall_ahead(double x, double y, double world_deg, double cm) const {
+        double a = world_deg * M_PI / 180, c = cos(a), s = sin(a);
+        for (double side = -MAP_BUMP_HALF_CM; side <= MAP_BUMP_HALF_CM + 0.1; side += MAP_BUMP_HALF_CM)   // ROBU's width
+            for (double r = 12; r <= cm; r += MAP_CELL_CM / 2) {
+                int i, j;
+                if (!cell(x + r * c - side * s, y + r * s + side * c, i, j)) return true;
+                if (blocked(i, j)) return true;
+            }
+        return false;
+    }
+
+    // passable for ROBU (10 cm round, a cell is 20): not blocked (next to blocked costs more: near())
+    bool passable(int i, int j) const {
+        if (i < 1 || j < 1 || i >= MAP_N - 1 || j >= MAP_N - 1) return false;
+        return !blocked(i, j);
+    }
+    bool near(int i, int j) const {   // a blocked cell next to it
+        for (int dj = -1; dj <= 1; dj++)
+            for (int di = -1; di <= 1; di++)
+                if ((di || dj) && blocked(i + di, j + dj)) return true;
+        return false;
+    }
+    // nothing blocked in a corridor ROBU's width along the straight line between two points (cm); roomy: a wider one
+    // either (past the first 30 cm: ROBU may start beside something)
+    bool clear_line(double x0, double y0, double x1, double y1, bool roomy = false) const {
+        double L = hypot(x1 - x0, y1 - y0);
+        if (L < 1) return true;
+        double ux = (x1 - x0) / L, uy = (y1 - y0) / L;
+        double half = roomy ? MAP_ROOMY_HALF_CM : MAP_BUMP_HALF_CM;   // a corridor ROBU's width (or roomier)
+        for (double r = 0; r <= L; r += MAP_CELL_CM / 2)
+            for (double side = -half; side <= half + 0.1; side += half) {
+                int i, j;
+                if (!cell(x0 + ux * r - uy * side, y0 + uy * r + ux * side, i, j)) return false;
+                if (r > MAP_CELL_CM && !passable(i, j)) return false;
+            }
+        return true;
+    }
+
+    struct Plan {
+        bool ok = false;
+        double gx = 0, gy = 0;      // the goal (an unseen cell, or the place asked for)
+        double wx = 0, wy = 0;      // where to drive first: the furthest point of the way there in a
+                                    // straight, clear line, at most MAP_LEG_MAX_CM
+        double path_cm = 0;         // the way's length
+        bool look_only = false;     // the goal is in view range in a clear line: turn to it and look
+        int unseen = 0;             // unseen cells around the goal
+        std::vector<int> path;      // cells, from ROBU to the goal
+    };
+    // the nearest floor not seen lately (goal_x < -1e8), or the cell at goal_x, goal_y, and the way
+    Plan plan(double x, double y, unsigned now, double goal_x = -1e9, double goal_y = 0) const {
+        Plan p;
+        int si, sj, ti = -1, tj = -1;
+        if (!cell(x, y, si, sj)) return p;
+        bool to_place = goal_x > -1e8;
+        if (to_place && !cell(goal_x, goal_y, ti, tj)) return p;
+        static thread_local std::vector<float> dist;
+        static thread_local std::vector<int> from;
+        static thread_local std::vector<uint8_t> unk;   // unknown cells crossed on the way to each
+        dist.assign(MAP_N * MAP_N, 1e9f);
+        from.assign(MAP_N * MAP_N, -1);
+        unk.assign(MAP_N * MAP_N, 0);
+        typedef std::pair<float, int> Q;
+        std::priority_queue<Q, std::vector<Q>, std::greater<Q>> q;
+        dist[at(si, sj)] = 0;
+        q.push({0.f, at(si, sj)});
+        int goal = -1;
+        while (!q.empty()) {
+            Q top = q.top();
+            q.pop();
+            int c = top.second;
+            if (top.first > dist[c]) continue;
+            int i = c % MAP_N, j = c / MAP_N;
+            double here_cm = top.first * MAP_CELL_CM;
+            if (here_cm > MAP_PLAN_MAX_CM) break;
+            if (to_place ? (abs(i - ti) <= 1 && abs(j - tj) <= 1)
+                         : (here_cm >= MAP_CELL_CM * 1.5 && !is_seen(i, j, now) && !was_tried(i, j, now) &&
+                            unseen_around(i, j, now) >= MAP_GOAL_MIN_UNSEEN)) {
+                goal = c;
+                break;
+            }
+            for (int dj = -1; dj <= 1; dj++)
+                for (int di = -1; di <= 1; di++) {
+                    if (!di && !dj) continue;
+                    int ni = i + di, nj = j + dj;
+                    if (!passable(ni, nj) && !(ni == si && nj == sj)) continue;
+                    int n = at(ni, nj);
+                    bool known = known_free(ni, nj) || visited[n];
+                    int u = unk[c] + (known ? 0 : 1);
+                    if (u > MAP_UNKNOWN_STEPS && !to_place) continue;
+                    float w = (di && dj ? 1.414f : 1.f) * (known ? 1.f : (float)MAP_UNKNOWN_COST) +
+                              (near(ni, nj) ? 2.f : 0.f);   // keep off walls where there is room
+                    if (dist[c] + w < dist[n]) { dist[n] = dist[c] + w; from[n] = c; unk[n] = (uint8_t)std::min(u, 255); q.push({dist[n], n}); }
+                }
+        }
+        if (goal < 0) return p;
+        for (int c = goal; c >= 0; c = from[c]) p.path.push_back(c);
+        std::reverse(p.path.begin(), p.path.end());
+        p.ok = true;
+        p.gx = cx(goal % MAP_N);
+        p.gy = cy(goal / MAP_N);
+        p.path_cm = dist[goal] * MAP_CELL_CM;
+        p.unseen = to_place ? 0 : unseen_around(goal % MAP_N, goal / MAP_N, now);
+        // the leg: the furthest path point in a clear straight line, within MAP_LEG_MAX_CM: one with room
+        // round the line and its end (nothing blocked next to them) if there is one, else any clear one
+        p.wx = cx(p.path.size() > 1 ? p.path[1] % MAP_N : si);
+        p.wy = cy(p.path.size() > 1 ? p.path[1] / MAP_N : sj);
+        bool roomy_found = false;
+        for (int pass = 0; pass < 2 && !roomy_found; pass++) {
+            bool roomy = pass == 0;
+            for (size_t k = 1; k < p.path.size(); k++) {
+                int pi2 = p.path[k] % MAP_N, pj2 = p.path[k] / MAP_N;
+                double px = cx(pi2), py = cy(pj2);
+                if (hypot(px - x, py - y) > MAP_LEG_MAX_CM) break;
+                if (!clear_line(x, y, px, py, roomy)) break;
+                if (roomy && near(pi2, pj2)) continue;   // an end beside something: look further on
+                p.wx = px;
+                p.wy = py;
+                if (roomy) roomy_found = true;
+            }
+        }
+        p.look_only = !to_place && hypot(p.gx - x, p.gy - y) < MAP_VIEW_CM * 0.8 && clear_line(x, y, p.gx, p.gy);
+        return p;
+    }
+    int unseen_around(int i, int j, unsigned now) const {
+        int n = 0;
+        for (int dj = -2; dj <= 2; dj++)
+            for (int di = -2; di <= 2; di++) {
+                int a = i + di, b = j + dj;
+                if (a >= 0 && b >= 0 && a < MAP_N && b < MAP_N && !is_seen(a, b, now) && !blocked(a, b)) n++;
+            }
+        return n;
+    }
+    // how many cells have been seen lately
+    int seen_cells(unsigned now) const {
+        int n = 0;
+        for (int k = 0; k < MAP_N * MAP_N; k++) if (seen[k] && now - seen[k] < MAP_SEEN_KEEP_MS) n++;
+        return n;
+    }
+
+    // a picture of the map, px x px (BGR), centred on what is known: unknown dark, free floor grey,
+    // seen floor teal (fading as it ages), blocked light, ROBU's track blue, ROBU (triangle, its
+    // heading), the doll's last place (orange), the goal (cross) and the way there
+    void render(cv::Mat& img, int px, double x, double y, double heading_deg, unsigned now,
+                const Plan* goal = nullptr, bool doll_known = false, double doll_x = 0, double doll_y = 0) const {
+        img.create(px, px, CV_8UC3);
+        img.setTo(cv::Scalar(30, 24, 20));
+        int i0 = MAP_N, i1 = -1, j0 = MAP_N, j1 = -1;
+        for (int j = 0; j < MAP_N; j++)
+            for (int i = 0; i < MAP_N; i++)
+                if (o(at(i, j)) || seen[at(i, j)] || visited[at(i, j)]) {
+                    i0 = std::min(i0, i); i1 = std::max(i1, i); j0 = std::min(j0, j); j1 = std::max(j1, j);
+                }
+        int ri, rj;
+        cell(x, y, ri, rj);
+        if (i1 < 0) { i0 = i1 = ri; j0 = j1 = rj; }
+        i0 = std::min(i0, ri); i1 = std::max(i1, ri); j0 = std::min(j0, rj); j1 = std::max(j1, rj);
+        int span = std::max(std::max(i1 - i0, j1 - j0) + 3, 20);   // at least 4 m across
+        double mi = (i0 + i1) / 2.0, mj = (j0 + j1) / 2.0, k = (double)px / span;
+        auto to = [&](double wx, double wy) {   // world cm -> image (y up)
+            double fi = wx / MAP_CELL_CM + MAP_N / 2, fj = wy / MAP_CELL_CM + MAP_N / 2;
+            return cv::Point2d(px / 2.0 + (fi - mi - 0.5) * k, px / 2.0 - (fj - mj - 0.5) * k);
+        };
+        for (int j = 0; j < MAP_N; j++)
+            for (int i = 0; i < MAP_N; i++) {
+                int c = at(i, j);
+                cv::Scalar col;
+                bool any = true;
+                if (blocked(i, j)) col = cv::Scalar(170, 200, 225);
+                else if (seen[c] && now - seen[c] < MAP_SEEN_KEEP_MS) {
+                    double age = (double)(now - seen[c]) / MAP_SEEN_KEEP_MS;   // teal, fading
+                    col = cv::Scalar(150 - 70 * age, 140 - 60 * age, 40 + 10 * age);
+                } else if (o(c) < 0 || visited[c]) col = cv::Scalar(78, 70, 64);
+                else any = false;
+                if (!any) continue;
+                cv::Point2d a = to(cx(i) - MAP_CELL_CM / 2, cy(j) + MAP_CELL_CM / 2);
+                cv::rectangle(img, cv::Rect((int)floor(a.x), (int)floor(a.y), (int)ceil(k), (int)ceil(k)), col, cv::FILLED);
+                if (visited[c]) cv::circle(img, to(cx(i), cy(j)), std::max(1, (int)(k / 5)), cv::Scalar(255, 168, 56), cv::FILLED);
+            }
+        if (goal && goal->ok) {
+            cv::Point2d r = to(x, y);
+            for (size_t n = 1; n < goal->path.size(); n++)
+                cv::line(img, to(cx(goal->path[n - 1] % MAP_N), cy(goal->path[n - 1] / MAP_N)),
+                         to(cx(goal->path[n] % MAP_N), cy(goal->path[n] / MAP_N)), cv::Scalar(90, 200, 255), 1, cv::LINE_AA);
+            cv::line(img, r, to(goal->wx, goal->wy), cv::Scalar(40, 176, 255), 2, cv::LINE_AA);
+            cv::Point2d g = to(goal->gx, goal->gy);
+            int s = std::max(4, (int)(k * 0.6));
+            cv::line(img, g + cv::Point2d(-s, -s), g + cv::Point2d(s, s), cv::Scalar(40, 176, 255), 2, cv::LINE_AA);
+            cv::line(img, g + cv::Point2d(-s, s), g + cv::Point2d(s, -s), cv::Scalar(40, 176, 255), 2, cv::LINE_AA);
+        }
+        if (doll_known) cv::circle(img, to(doll_x, doll_y), std::max(4, (int)(k * 0.5)), cv::Scalar(12, 137, 232), cv::FILLED, cv::LINE_AA);
+        double a = heading_deg * M_PI / 180, L = std::max(8.0, k * 1.3);
+        cv::Point2d r = to(x, y), f(cos(a), -sin(a)), sd(-f.y, f.x);
+        std::vector<cv::Point> tri = {r + f * L, r - f * (L * 0.6) + sd * (L * 0.6), r - f * (L * 0.6) - sd * (L * 0.6)};
+        cv::fillConvexPoly(img, tri, cv::Scalar(255, 255, 255), cv::LINE_AA);
+        char t[48];
+        snprintf(t, sizeof(t), "1 m = %.0f px", 100 / MAP_CELL_CM * k);
+        cv::putText(img, t, cv::Point(6, px - 6), cv::FONT_HERSHEY_SIMPLEX, 0.35, cv::Scalar(165, 152, 142), 1, cv::LINE_AA);
+    }
+};
+
+#endif

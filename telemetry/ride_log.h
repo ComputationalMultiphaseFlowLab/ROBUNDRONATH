@@ -52,6 +52,7 @@ public:
         strftime(name, sizeof(name), "%Y%m%d_%H%M%S", localtime(&t));
         dir_ = base + "/" + name;
         if (mkdir(dir_.c_str(), 0755) != 0 || mkdir((dir_ + "/frames").c_str(), 0755) != 0) return false;
+        mkdir((dir_ + "/maps").c_str(), 0755);   // Find Mickey's floor map now and then (map())
         drive_ = open("drive.csv", "t_ms,type,seq,dir,speed_set,balance,pan,tilt,camera,auto,"
                                    "pwm_left,pwm_right,distance_cm,speed_left,speed_right,edges_left,edges_right,"
                                    "stalled,auto_state,head_pan,head_tilt,head_still_ms,"
@@ -162,6 +163,17 @@ public:
         cv_.notify_one();
         return name;
     }
+    // Find Mickey's floor map (explore_map.h's picture) into maps/, named by the time
+    void map(unsigned now, const cv::Mat& bgr)
+    {
+        if (!running_) return;
+        char name[32];
+        snprintf(name, sizeof(name), "%08u.png", t(now));
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (queue_.size() >= 8) return;
+        queue_.push_back({dir_ + "/maps/" + name, bgr.clone()});
+        cv_.notify_one();
+    }
     void flush()   // about once a second, so a crash loses little
     {
         for (FILE* f : {drive_, floor_, system_, mickey_}) if (f) fflush(f);
@@ -194,7 +206,9 @@ private:
                 job = std::move(queue_.front());
                 queue_.pop_front();
             }
-            cv::imwrite(job.first, job.second, {cv::IMWRITE_JPEG_QUALITY, 85});
+            bool jpg = job.first.size() > 4 && job.first.compare(job.first.size() - 4, 4, ".jpg") == 0;
+            if (jpg) cv::imwrite(job.first, job.second, {cv::IMWRITE_JPEG_QUALITY, 85});
+            else cv::imwrite(job.first, job.second);   // (the maps: PNG)
         }
     }
 };

@@ -721,6 +721,11 @@ int main(int argc, char** argv) {
     // keeps working for obstacle avoidance whether or not its view is shown.
     static const char* OVERLAY_NAME[4] = {"objects", "floor edges", "objects + floor edges", "none"};
     int overlay = 2;                    // 0 objects, 1 avoidance view, 2 both, 3 none
+    // Find Mickey's floor map (explore_map.h): drawn twice a second while it is on, shown in the
+    // video's top right corner, and saved in the ride recording's maps/ every 5 s
+    cv::Mat map_img, map_bgra;
+    SDL_Texture* map_tex = nullptr;
+    Uint32 map_at = 0, map_saved = 0;
     auto press_b = [&] {   // gamepad B, keyboard v
         if (!camera) return;
         overlay = (overlay + 1) % 4;
@@ -1459,6 +1464,30 @@ int main(int argc, char** argv) {
             strcpy(last_title, title);
         }
 
+        bool map_shown = false;
+        {
+            bool seeking;
+            {
+                std::lock_guard<std::mutex> lock(av_mutex);
+                seeking = seeker.on();
+                if (seeking && now - map_at >= 500) {
+                    map_at = now;
+                    seeker.draw_map(map_img, 240, now);
+                } else if (!seeking) {
+                    map_at = 0;
+                }
+            }
+            if (seeking && map_at == now && !map_img.empty()) {
+                cv::cvtColor(map_img, map_bgra, cv::COLOR_BGR2BGRA);   // a little translucent
+                std::vector<cv::Mat> ch;
+                cv::split(map_bgra, ch);
+                ch[3].setTo(215);
+                cv::merge(ch, map_bgra);
+                map_tex = to_texture(ren, map_tex, map_bgra);
+                if (ride.on() && now - map_saved >= 5000) { map_saved = now; ride.map(now, map_img); }
+            }
+            map_shown = seeking && map_tex;
+        }
         // drawing in window coordinates, at the display's pixel density (2 on a Retina
         // screen): video with its overlays, then the panel: direction pad with link light,
         // speed bar, balance bar, obstacle distance bar, camera box, gamepad light, labels
@@ -1609,6 +1638,11 @@ int main(int argc, char** argv) {
                 hud_t.upload(ren);
             }
             hud_t.draw(ren, 0, vid_h - HUD_H, vid_w, HUD_H);
+            if (map_shown) {   // Find Mickey's floor map, top right
+                int side = std::max(120, vid_h * 2 / 5);
+                SDL_Rect mr = {vid_w - side - 8, 8, side, side};
+                SDL_RenderCopy(ren, map_tex, nullptr, &mr);
+            }
         }
         // the control panel (draw_panel): status, who drives, the modes, the drive pad (what the
         // controls ask for, or what ROBU does while it avoids obstacles) and the telemetry
@@ -1700,6 +1734,7 @@ int main(int argc, char** argv) {
     detection.stop();
     video.stop();
     if (tex) SDL_DestroyTexture(tex);
+    if (map_tex) SDL_DestroyTexture(map_tex);
     for (CachedTexture* t : {&hud_t, &stats_t, &help_t, &wheels_t, &panel_t, &info_t, &waiting_t})
         t->destroy();
     SDL_DestroyRenderer(ren);

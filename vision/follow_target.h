@@ -153,6 +153,7 @@ struct FollowTarget {
         double dist;             // its distance from its size (cm), -1 unknown
         cv::Rect box;            // in its frame's pixels
         float score;
+        bool sure;               // counts for Find Mickey's confirming (seen_count): see STRICT_NEAR
     };
 
     bool on = false;
@@ -173,6 +174,11 @@ struct FollowTarget {
     // a far box shaped like the doll but less sure than STRICT_MIN_SCORE (the doll beyond ~3.5 m scores
     // ~0.5) is not followed, but kept as a hint for Find Mickey (last_hint) if at least this sure
     static constexpr double HINT_MIN_SCORE = 0.35;
+    // STRICT_NEAR: with max_height_cm set (Find Mickey), a new doll (or a jump to another box) needs
+    // STRICT_MIN_SCORE near too, unless the frame cuts the box (the doll right in front), and only such
+    // sightings count in seen_count; a doll already followed is still tracked on weaker boxes. A vacuum
+    // cleaner (hose loops as ears; ride 20261226_231743) scored 0.32-0.67, median 0.46, 1 m away, and
+    // Find Mickey "arrived" at it; the doll's own boxes within 1.5 m: 97% at 0.6 or more (ride 20261226_213920)
 
     void toggle(unsigned now) {
         on = !on;
@@ -239,11 +245,12 @@ struct FollowTarget {
         for (const Detection& d : found) {
             if (d.coco != COCO_CLASS || d.score < TRACK_SCORE) continue;
             double cx = d.box.x + d.box.width / 2.0, cy = d.box.y + d.box.height / 2.0;
+            bool cut = d.box.x <= 2 || d.box.y <= 2 || d.box.x + d.box.width >= frame_w - 2 || d.box.y + d.box.height >= frame_h - 2;
+            float start_min = max_height_cm > 0 && !cut ? (float)STRICT_MIN_SCORE : MIN_SCORE;   // STRICT_NEAR
             if (max_height_cm > 0) {
                 double up = 90 - (ht + std::atan((cy - frame_h / 2.0) / f) * 180 / M_PI);   // degrees above level
                 double dd = size_distance(d.box, frame_w, frame_h, f);
                 if (dd > 0 && up > 0 && CAMERA_HEIGHT_CM + dd * std::tan(std::min(up, 80.0) * M_PI / 180) > max_height_cm) continue;
-                bool cut = d.box.x <= 2 || d.box.y <= 2 || d.box.x + d.box.width >= frame_w - 2 || d.box.y + d.box.height >= frame_h - 2;
                 bool shaped = d.box.height >= STRICT_MIN_ASPECT * d.box.width;
                 if (dd > STRICT_FAR_CM && !cut && (d.score < STRICT_MIN_SCORE || !shaped)) {
                     if (shaped && d.score >= HINT_MIN_SCORE) {   // perhaps the doll, far: a hint
@@ -255,9 +262,9 @@ struct FollowTarget {
                 }
             }
             double miss = std::hypot(cx - xp, cy - yp);
-            if (!fresh && d.score < MIN_SCORE) continue;
+            if (!fresh && d.score < start_min) continue;
             if (fresh && miss > gate) {
-                if (d.score < MIN_SCORE) continue;
+                if (d.score < start_min) continue;
                 if (!far || d.score > far->score) far = &d;
                 continue;
             }
@@ -297,7 +304,10 @@ struct FollowTarget {
                 if (dist > 0) fd_.update(dist, sq(DIST_SD_SHARE * dist));
             }
             seen_at_ = now;
-            sightings_.push_back({tc, ap, at, dist, best->box, best->score});
+            const cv::Rect& bb = best->box;
+            bool bcut = bb.x <= 2 || bb.y <= 2 || bb.x + bb.width >= frame_w - 2 || bb.y + bb.height >= frame_h - 2;
+            sightings_.push_back({tc, ap, at, dist, best->box, best->score,
+                                  max_height_cm <= 0 || best->score >= STRICT_MIN_SCORE || bcut});
             while (!sightings_.empty() && tc - sightings_.front().t > BUFFER_MS) sightings_.pop_front();
         } else if (!alive_ || now - seen_at_ > COAST_MS) {
             return search(now, pan, tilt, tilt_max);   // no doll: look for it
@@ -436,11 +446,12 @@ struct FollowTarget {
     const std::deque<Sighting>& sightings() const { return sightings_; }   // the last BUFFER_MS
     double distance_cm() const { return alive_ ? fd_.x : -1; }
     // for Find Mickey (main/mickey_seeker.h): seen within ms; how many sightings in the last ms;
-    // the doll's direction (servo degrees, as pan / tilt); the last box's share of the frame
+    // the doll's direction (servo degrees, as pan / tilt); the last box's share of the frame.
+    // seen_count counts only sure sightings (STRICT_NEAR)
     bool seen(unsigned now, unsigned ms) const { return alive_ && now - seen_at_ < ms; }
     int seen_count(unsigned now, unsigned ms) const {
         int n = 0;
-        for (auto it = sightings_.rbegin(); it != sightings_.rend() && now - VIDEO_DELAY_MS - it->t < ms; ++it) n++;
+        for (auto it = sightings_.rbegin(); it != sightings_.rend() && now - VIDEO_DELAY_MS - it->t < ms; ++it) n += it->sure;
         return n;
     }
     double doll_pan() const { return fp_.x; }
