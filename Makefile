@@ -50,6 +50,10 @@ FLOOR_TUNE: tools/floor_tune.cpp build/floor_vision.o vision/floor_vision.h buil
 	$(CXX) -std=c++17 -O2 -Wall tools/floor_tune.cpp build/floor_vision.o build/yolox_detector.o $(OPENCV_FLAGS) -o floor_tune.exe
 AVOID_SIM: tools/avoid_sim.cpp main/avoider.h
 	$(CXX) -std=c++17 -O2 -Wall tools/avoid_sim.cpp -o avoid_sim.exe
+# seek_sim (on the Mac): Find Mickey (mickey_seeker.h, avoider.h, follow_target.h, unchanged) against a simulated
+# ROBU in a simulated flat, with ROBU's measured wheels, turns, sonar, Wi-Fi and Mickey-model hit rates
+SEEK_SIM: tools/seek_sim.cpp main/mickey_seeker.h main/avoider.h vision/follow_target.h build/yolox_detector.o
+	$(CXX) -std=c++17 -O2 -Wall tools/seek_sim.cpp build/yolox_detector.o $(OPENCV_FLAGS) -o seek_sim.exe
 
 # rc_remote3's newest-frame video receiver (connectivity/) and YOLOX detector (vision/)
 build/video_receiver.o: connectivity/video_receiver.cpp connectivity/video_receiver.h connectivity/config.h | build

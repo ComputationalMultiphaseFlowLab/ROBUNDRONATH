@@ -145,13 +145,15 @@ public:
         default: return 2;
         }
     }
-    void start(unsigned now)
+    // drive_first: straight ahead at once (Find Mickey has just turned ROBU the way it wants to
+    // explore), not a scan for the most room first
+    void start(unsigned now, bool drive_first = false)
     {
         say("Obstacle avoidance on (wheel trim %d)\n", trim);
         fails = 0;
         scans_in_row = 0;
         last_side = 0;
-        rest(N_SCAN, now);
+        rest(drive_first ? N_DRIVE : N_SCAN, now);
     }
     void stop(const char* why)
     {

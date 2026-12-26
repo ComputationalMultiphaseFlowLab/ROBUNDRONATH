@@ -164,6 +164,7 @@ struct FollowTarget {
     // with max_height_cm set (Find Mickey), a far box must also look like the doll: this sure, and
     // taller than wide (it is 1.7 x; a rock on a shelf, magnified, was square at 0.53)
     static constexpr double STRICT_FAR_CM = 150, STRICT_MIN_SCORE = 0.6, STRICT_MIN_ASPECT = 1.25;
+    static constexpr double HIDDEN_SIDE_ASPECT = 2.1, HIDDEN_END_ASPECT = 1.25;   // see size_distance
 
     void toggle(unsigned now) {
         on = !on;
@@ -361,7 +362,9 @@ struct FollowTarget {
             roi = cv::Rect((int)(cx - zw / 2.0), (int)(cy - zh / 2.0), zw, zh);
         } else {
             zw = (int)(ZOOM_TILE_SHARE * frame_w); zh = (int)(ZOOM_TILE_SHARE * frame_h);
-            int i = zoom_i_++ % 9;
+            // Find Mickey (max_height_cm set): the doll is on the floor, near the middle row at its
+            // scanning tilt; only that row's three tiles, so each is looked at three times as often
+            int i = max_height_cm > 0 ? 3 + zoom_i_++ % 3 : zoom_i_++ % 9;
             roi = cv::Rect(i % 3 * (frame_w - zw) / 2, i / 3 * (frame_h - zh) / 2, zw, zh);
         }
         roi.x = std::max(0, std::min(frame_w - zw, roi.x));   // slid inside the frame, size kept
@@ -538,11 +541,21 @@ private:
 
     // distance from the doll's size: its width (when the frame does not cut the box at the sides)
     // and height (at the top or bottom), averaged; -1 when the frame cuts both
+    // A box much narrower than the doll's shape (1.7 x as tall as wide) has a side hidden (behind a
+    // pillar: its width says 1.4-1.8 x too far), a much squatter one its top or bottom: then only
+    // the side that is whole counts
     static double size_distance(const cv::Rect& b, int w, int h, double f) {
+        bool wide_ok = b.x > 2 && b.x + b.width < w - 2 && b.width > 8;
+        bool tall_ok = b.y > 2 && b.y + b.height < h - 2 && b.height > 8;
+        if (wide_ok && tall_ok) {
+            double aspect = (double)b.height / b.width;
+            if (aspect > HIDDEN_SIDE_ASPECT) wide_ok = false;
+            else if (aspect < HIDDEN_END_ASPECT) tall_ok = false;
+        }
         double sum = 0;
         int n = 0;
-        if (b.x > 2 && b.x + b.width < w - 2 && b.width > 8) { sum += f * DOLL_W_CM / b.width; n++; }
-        if (b.y > 2 && b.y + b.height < h - 2 && b.height > 8) { sum += f * DOLL_H_CM / b.height; n++; }
+        if (wide_ok) { sum += f * DOLL_W_CM / b.width; n++; }
+        if (tall_ok) { sum += f * DOLL_H_CM / b.height; n++; }
         return n ? sum / n : -1;
     }
 

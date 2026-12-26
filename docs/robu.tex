@@ -8,8 +8,11 @@
 \usepackage{pdflscape}
 \usepackage{xcolor}
 \usepackage{tikz}
-\usetikzlibrary{calc,backgrounds}
+\usetikzlibrary{calc,backgrounds,arrows.meta,positioning}
 \usepackage{booktabs}
+\usepackage{graphicx}
+\definecolor{robublue}{HTML}{1F78D1}
+\definecolor{mickeyorange}{HTML}{E8890C}
 \usepackage[hidelinks]{hyperref}
 
 \title{ROBU (ROBUNDRANATH)\\[4pt]\large Robot hardware and software documentation}
@@ -151,5 +154,487 @@ motor.
     under-voltage while the motors ran in the tests, though it was normal at
     rest. Afterwards \texttt{vcgencmd get\_throttled} read \texttt{0x50000}.
 \end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Find Mickey: how ROBU searches for the doll}
+\label{sec:findmickey}
+\sloppy
+
+Find Mickey (gamepad LT, key \texttt{n}) makes ROBU look for the Mickey doll,
+drive up to it until the doll fills the camera's view, and then stay with it.
+The decisions are made on the Mac, in the remote (\texttt{rc\_remote3}):
+\texttt{main/mickey\_seeker.h} decides what to do, \texttt{main/avoider.h}
+avoids obstacles while ROBU roams, and \texttt{vision/follow\_target.h}
+(Follow Mickey) turns the camera's detections into the doll's direction and
+distance. ROBU (\texttt{RCBot3}) carries out each motion step itself: turn
+so many encoder edges, drive until the sonar reads closer than a limit, and
+so on. It reports its encoders, head angles and sonar every 20\,ms.
+
+ROBU has no map, no laser scanner and no position fix. It knows only
+\begin{itemize}
+  \item what the camera sees;
+  \item what the sonar on its head reads;
+  \item which way it has turned, from its wheel encoders (about 4.4$^\circ$ of
+    a spin per encoder edge).
+\end{itemize}
+The search is built from those three.
+
+\subsection{What ROBU senses}
+
+\paragraph{Camera.} The Pi camera sees about $50^\circ \times 38^\circ$ (focal
+length 692\,px at 640\,px wide). The Mickey model, a YOLOX detector trained on
+the doll, finds it in the whole frame. When no doll is being followed, it also
+looks at magnified half-frame tiles of the middle row, where a doll on the
+floor appears at the scanning tilt. The doll is 15.2\,cm wide and 25.4\,cm
+tall, so its distance comes from its box's size.
+
+Not every box is believed:
+\begin{itemize}
+  \item a doll further than 4.5\,m away;
+  \item one higher than 120\,cm off the floor;
+  \item a far box (over 150\,cm) scoring under 0.6 or less than 1.25 times
+    as tall as wide (a rock on a shelf passed as the doll once).
+\end{itemize}
+The video reaches the Mac about 160\,ms late. Follow Mickey reads each
+detection against where the head pointed when its frame was taken, and
+smooths the doll's direction and distance with Kalman filters. A sighting
+counts as \emph{confirmed} after three detections within a second.
+
+\paragraph{Sonar.} An HC-SR04 on the head, so it points where the camera
+points. Its beam is about $\pm 12^\circ$ wide. A wall met at a shallow angle
+sends the echo away, so the sensor hears nothing from it (measured on ROBU).
+The soft doll gives a weak echo, and only close up.
+
+\paragraph{Encoders.} 40 edges a wheel turn, 5.1\,mm of travel per edge.
+They give ROBU's heading and how far it has driven, but not where it is in
+the room once it has turned and driven a few times.
+
+\subsection{The search, step by step}
+
+The search is a state machine (Figure~\ref{fig:seek-states}), stepped on
+every telemetry packet. One rule holds throughout: \emph{the head and the
+body never move at the same time.} The head turns with ROBU still, then
+ROBU moves with the head still. This keeps the video sharp and keeps every
+sighting's direction exact.
+
+\begin{description}
+  \item[Look.] ROBU stands still. The head scans four pans ($20^\circ$,
+    $67^\circ$, $113^\circ$, $160^\circ$, about $47^\circ$ apart against a
+    $50^\circ$ view) at a slightly raised tilt, from which one view covers a
+    doll on the floor from 25\,cm to 4\,m. It holds each pan 700\,ms once the
+    head is there. That allows for the video's delay, a few detections and
+    three sightings to confirm. About $190^\circ$ is covered in about 4\,s,
+    starting from the side where the doll was last seen. The sonar is read at
+    each pan, giving the room on each side and in each direction.
+  \item[Turn round.] Not seen: ROBU turns $180^\circ$ toward the side with
+    more room, with the head ahead, watching as the view sweeps, then looks
+    again. With less than 30\,cm on both sides it backs off 12\,cm first.
+    Look, turn round, look covers all the way round in about 10\,s.
+  \item[Explore.] Still not seen: ROBU explores and never gives up. It keeps
+    a map of 36 directions, $10^\circ$ wide, measured by its encoder heading.
+    For each direction it records:
+    \begin{itemize}
+      \item when it last looked that way: each held pan of a look marks the
+        camera's view, $\pm 25^\circ$, and so does driving with the head ahead;
+      \item how much room the sonar found there in the last 90\,s.
+    \end{itemize}
+    After each look:
+    \begin{itemize}
+      \item If nothing behind ROBU ($\pm 60^\circ$ about its rear) has been
+        looked at for 30\,s, it turns round and looks.
+      \item Otherwise it scores every direction and turns toward the best:
+        \[ \textrm{score} = \textrm{seconds since looked at (at most 300)}
+           - \frac{|\textrm{turn}|}{6} + \textrm{room bonus} \]
+        The room bonus is $+90$ for 200\,cm or more (or no echo), $+45$ for
+        120\,cm or more, and $-200$ under 50\,cm.
+      \item It then drives that way with obstacle avoidance at a calm power
+        (450), for 20\,s toward long room, 15\,s toward medium room or 10\,s
+        otherwise, and looks again.
+    \end{itemize}
+    If obstacle avoidance stops (the sonar not answering), ROBU looks from
+    where it is and tries driving again 10\,s later.
+  \item[Turn to Mickey.] Confirmed more than $15^\circ$ aside ($25^\circ$
+    when further than 80\,cm): the head turns to straight ahead, then ROBU
+    spins toward the doll. It asks for less than the full angle by the
+    overshoot learned from earlier spins (spins coast on), then waits for a
+    fresh view.
+  \item[Drive to Mickey.] ROBU drives with the straight lock (the wheel
+    calibration), steered by the wheel balance from where the doll is in the
+    picture:
+    \begin{itemize}
+      \item a dead band of $3^\circ$ ($6^\circ$ close up), and one balance
+        step every 120\,ms at most, so it curves smoothly;
+      \item power 470 beyond 150\,cm, 445 beyond 80\,cm and 425 closer;
+      \item the doll drifting $13^\circ$ up or down the picture: ROBU stops
+        and re-tilts the head;
+      \item a sonar reading under 15\,cm stops ROBU by itself.
+    \end{itemize}
+    A reading well short of the doll's distance means something is in
+    between: ROBU goes round it with obstacle avoidance (\textbf{Detour},
+    5 to 12\,s) and looks again.
+  \item[Mickey out of view.] ROBU stops and Follow Mickey's head searches
+    near where the doll went. If it left more than $80^\circ$ aside and is
+    not found in 1.5\,s, ROBU turns that way. Otherwise it looks round again.
+  \item[With Mickey.] The doll fills 90\,\% of the view, or the frame cuts it
+    on both opposite sides. ROBU stays and the head follows the doll.
+    \begin{itemize}
+      \item ROBU turns when the head has to look more than $25^\circ$ aside
+        for 300\,ms, or when the doll moves outward fast.
+      \item It drives after the doll when the doll stays smaller than 65\,\%
+        of the view for 400\,ms.
+      \item Lost from view right in front (too close to be recognised), it
+        backs off 12\,cm once (\textbf{Back off}) and looks again.
+    \end{itemize}
+\end{description}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    st/.style={draw,rounded corners=3pt,minimum width=2.3cm,minimum height=0.8cm,font=\small\bfseries,fill=black!4},
+    lab/.style={font=\scriptsize,fill=white,inner sep=1pt},
+    >={Stealth[length=2mm]}, every edge/.style={draw,->,thick}]
+  \node[st] (spin) at (0,2.3) {Turn round};
+  \node[st,fill=robublue!15] (look) at (0,0) {Look};
+  \node[st] (roam) at (0,-2.3) {Explore};
+  \node[st] (align) at (5,0) {Turn to Mickey};
+  \node[st,fill=mickeyorange!20] (appr) at (10,0) {Drive to Mickey};
+  \node[st] (detour) at (10,2.3) {Detour};
+  \node[st] (reacq) at (5,-2.3) {Out of view};
+  \node[st,fill=mickeyorange!35] (arr) at (10,-2.3) {With Mickey};
+  \node[st] (back) at (14,-2.3) {Back off};
+  \draw (look) edge[bend left=25] node[lab,left] {not seen (first)} (spin)
+        (spin) edge[bend left=25] node[lab,right] {turned} (look)
+        (look) edge[bend right=25] node[lab,left] {not seen again} (roam)
+        (roam) edge[bend right=25] node[lab,right] {leg done} (look)
+        (look) edge node[lab,above] {seen aside} (align)
+        (spin) edge[out=0,in=135] node[lab,above] {seen} (align)
+        (roam) edge[out=0,in=225] node[lab,below,pos=0.3] {seen} (align)
+        (align) edge node[lab,above] {facing it} (appr)
+        (appr) edge node[lab,right] {in the way} (detour)
+        (detour) edge[out=180,in=60] node[lab,above] {5--12\,s} (look)
+        (appr) edge[bend left=15] node[lab,right] {fills view} (arr)
+        (arr) edge[bend left=15] node[lab,left] {moved away} (appr)
+        (appr) edge node[lab,above,sloped] {lost} (reacq)
+        (reacq) edge node[lab,right] {seen} (align)
+        (reacq) edge node[lab,below,sloped] {not found} (look)
+        (arr) edge[bend left=20] node[lab,above] {too close} (back)
+        (back) edge[bend left=20] node[lab,below] {seen} (arr);
+\end{tikzpicture}
+\caption{Find Mickey's states. Blue: where every search starts; orange: the
+  doll found. Every change of state first stops ROBU (or the head) and lets
+  the video catch up.}
+\label{fig:seek-states}
+\end{figure}
+
+\subsection{How robots search for objects}
+
+Finding an object in a home is studied in robotics as \emph{object search}
+or \emph{active visual search}. The main ideas, and where ROBU's approach sits
+among them:
+
+\paragraph{Search theory.} Search theory began with searches at sea (Koopman
+\cite{koopman1957}, Stone \cite{stone1975}). It puts the effort where the
+chance of detection per unit of effort is highest. That chance combines how
+likely the object is to be there (the \emph{prior}) with how likely the
+sensor is to see it if it is (the \emph{detection function}). ROBU has no
+prior: any direction is as likely as another. Its detection function is the
+camera's: high in view within about 4\,m, nothing outside.
+
+\paragraph{Active visual search.} Ye and Tsotsos \cite{ye1999} posed object
+search as sensor planning: choose the next view, and where to stand for it,
+that gives the most probability of detection for its cost. Searching for an
+arbitrary object in 3D in this way is NP-hard in general (Ye and Tsotsos 2001,
+as discussed by Shubina and Tsotsos \cite{shubina2008}), so practical systems
+use heuristics. Later work adds visual attention (Rasouli et al.
+\cite{rasouli2018}), and Zeng et al.\ \cite{zeng2020} survey view planning.
+ROBU's \emph{look} is a fixed set of four views, and \emph{turn round} adds
+the views behind.
+
+\paragraph{Exploration by frontiers.} Yamauchi's frontier-based exploration
+\cite{yamauchi1997} keeps an occupancy grid and repeatedly drives to the
+nearest \emph{frontier}: the boundary between floor known to be free and
+space not yet seen. It handles open spaces and narrow, cluttered ones, and
+most exploration methods build on it. Notably, it was run on a robot with
+sixteen sonars. A doorway into an unseen room is exactly a frontier.
+
+\paragraph{Object-goal navigation.} Recent work finds an object of a given
+kind in an unseen house by building a semantic map and ranking its frontiers
+by how likely each is to lead to the object. Chaplot et al.\
+\cite{chaplot2020} learn the ranking. VLFM \cite{yokoyama2024} first spins
+in a circle to start its maps, then explores frontiers ranked by a
+vision-language model. That opening matches ROBU's look and turn round.
+
+\paragraph{Room-level and probabilistic search.} Aydemir et al.\
+\cite{aydemir2013} first decide which room is most promising, then plan
+viewpoints in it. Rooms and their doorways can be found from a map by room
+segmentation (Bormann et al.\ \cite{bormann2016}). POMDP planners keep a
+belief over where the object is and plan views with the camera's field of
+view (Wandzel et al.\ \cite{wandzel2019}; Zheng et al.\ \cite{zheng2021}).
+
+\paragraph{Coverage.} Cleaning robots cover floors with spirals, wall
+following, boustrophedon (back-and-forth) paths and random walks (see
+Choset's survey \cite{choset2001}). A random walk has no memory, so it
+revisits the same floor and does poorly on its own.
+
+\paragraph{Where ROBU's search sits.} ROBU's explorer has no map. It keeps a
+memory of \emph{directions} and how much room the sonar found in each.
+That puts it between a random walk and frontier exploration:
+\begin{itemize}
+  \item unlike a random walk, it remembers which ways it has looked;
+  \item unlike frontier exploration, it does not know \emph{where} it has
+    been, so it cannot tell a doorway into an unseen room from the far wall
+    of the room it is in.
+\end{itemize}
+The simulations below show that this is exactly where it loses time.
+
+\subsection{Testing the search in simulation}
+\label{sec:seek-sim}
+
+Before testing on the floor, the search was run against a simulated ROBU in
+simulated flats (\texttt{tools/seek\_sim.cpp}, \texttt{make SEEK\_SIM}, on the
+Mac).
+
+\paragraph{The real code.} The simulator compiles \texttt{mickey\_seeker.h},
+\texttt{avoider.h} and \texttt{follow\_target.h} unchanged and calls them as
+\texttt{rc\_remote3} does:
+\begin{itemize}
+  \item telemetry, motion steps and video frames arrive with delays;
+  \item Follow Mickey aims the head when Find Mickey does not;
+  \item its sightings feed Find Mickey.
+\end{itemize}
+
+\paragraph{The simulated ROBU.} It handles each step as \texttt{RCBot3} does:
+\begin{itemize}
+  \item edge limits with the expected coasting, and its own sonar stop;
+  \item the straight lock, and the head moving at $400^\circ$/s;
+  \item the motors ramping as programmed.
+\end{itemize}
+Each tick is 2\,ms, finer than \texttt{RCBot3}'s 10\,ms loop. The flat is
+exact geometry with no grid:
+\begin{itemize}
+  \item the sonar beam is traced as 25 rays across $\pm 12^\circ$ and hears
+    a wall only within $40^\circ$ of square on, or at its corners;
+  \item the camera's doll box is worked out for every frame from where ROBU
+    and the head were 150\,ms before, with walls and furniture hiding it;
+  \item a box appears with the probability measured for its size.
+\end{itemize}
+
+\paragraph{Models from ROBU's own data.} Table~\ref{tab:sim-models} lists
+the models. Where possible they come from ROBU's own data:
+\begin{itemize}
+  \item 35 ride logs (\texttt{extract\_model.py});
+  \item the Mickey model run over 7,768 of ROBU's recorded frames
+    (\texttt{detect\_model.py}). A frame whose neighbours a third of a second
+    before and after show the doll in the same place should show it too; the
+    share that do is the hit rate.
+\end{itemize}
+The simulated spins coast so that they end as far past the asked angle as
+ROBU's own Find Mickey turns do (Table~\ref{tab:sim-models}).
+
+\begin{table}[ht]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lll@{}}
+\toprule
+Model & Value & Source \\
+\midrule
+Wheel speed by PWM (440--480) & left 95--121, right 78--99 edges/s & telemetry, straight drives \\
+Spin at PWM 440 & about $290^\circ$/s & telemetry, spins \\
+Find Mickey turns past the asked angle & left $+10^\circ$, right $+15^\circ$ (median; 47 turns) & ride log events \\
+Telemetry interval & 28\,ms median & telemetry \\
+Wi-Fi delay beyond the fastest packet & 9\,ms median, 20\,ms 90th percentile & telemetry clocks \\
+Sonar spread, ROBU still & 0.5\,cm & telemetry \\
+Mickey model hit rate & 90--98\,\% from 4\,m to 60\,cm, 87--94\,\% closer & 7,768 frames \\
+Mickey model score & median 0.6 (4\,m) to 0.8 (close) & 7,768 frames \\
+Box shape & 1.31 times as tall as wide, size jitter 2\,\% & 7,768 frames \\
+\midrule
+Spin slip & a spin turns $1 \pm 5\,\%$ of what the encoders say & assumed \\
+Heading drift driving & $3^\circ$ a metre & assumed \\
+Blur & no recognition while spinning; 0.4 with the head moving fast & assumed \\
+False boxes & 0.3\,\% of frames, scores 0.25--0.6 & assumed \\
+Doll on the sonar & within 45\,cm, half the time & assumed \\
+ROBU's body & a circle 10\,cm in radius & assumed \\
+\bottomrule
+\end{tabular}}
+\caption{The simulator's models of ROBU: measured from its logs and video,
+  or assumed where the logs cannot tell.}
+\label{tab:sim-models}
+\end{table}
+
+\paragraph{The flats.} The tests use three connected rooms, each
+$10 \times 10$\,ft (305\,cm inside), with 10\,cm inner walls and 80\,cm
+doorways (60\,cm in flat 6). ROBU starts in room A and Mickey sits on the
+floor in another room (Figure~\ref{fig:sim-flats}). Each run starts ROBU a
+little off its place and heading ($\pm 8$\,cm, $\pm 10^\circ$) and Mickey
+$\pm 5$\,cm. The six flats are:
+\begin{enumerate}
+  \item Mickey in the next room, not visible from the doorway at the start.
+  \item Two rooms away: lined up through both doorways, but over 4.5\,m
+    away, so too far to be believed.
+  \item Zig-zag doorways at opposite ends of room B: no straight view through.
+  \item An L-shaped flat with Mickey round the corner.
+  \item A furnished row with Mickey hidden behind a cabinet.
+  \item Narrow 60\,cm doorways with boxes beside them.
+\end{enumerate}
+Each flat was run 10 times, for at most 8 simulated minutes, with the
+measured detector and with a weaker one that finds the doll only 60\,\% as
+often.
+
+\begin{figure}[p]
+\centering
+\input{figures/sim_flats}
+\caption{The six simulated flats. Blue: ROBU's start and heading; orange:
+  Mickey. Grey blocks are furniture (solid to the camera and the sonar).}
+\label{fig:sim-flats}
+\end{figure}
+
+\paragraph{Results.} Table~\ref{tab:sim-results} gives the results and
+Figure~\ref{fig:sim-runs} shows three runs.
+
+\begin{table}[ht]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrrrrrr@{}}
+\toprule
+Flat & Detector & Found & Median s & Slowest s & First seen s & Metres & Collisions & False & Explore legs & Look-behinds \\
+\midrule
+\csname @@input\endcsname figures/sim_results.tex
+\bottomrule
+\end{tabular}}
+\caption{Ten runs per flat and detector, at most 480\,s each. Times run from
+  switching Find Mickey on to arriving at the doll; \emph{first seen} is the
+  first confirmed sighting. Metres, explore legs and look-behinds are per run
+  (median or mean); collisions and false sightings are totals over the ten
+  runs.}
+\label{tab:sim-results}
+\end{table}
+
+\begin{figure}[p]
+\centering
+\input{figures/sim_runs}
+\caption{Three simulated runs: ROBU's path (blue), where it ended (white
+  circle) and collisions ($\times$). (a) Mickey seen through the doorway
+  after the first turn round. (b) Eight minutes without leaving room A: the
+  direction memory sends ROBU back and forth across one room. (c) Found after
+  crossing between A and B several times.}
+\label{fig:sim-runs}
+\end{figure}
+
+What the runs show:
+\begin{itemize}
+  \item \textbf{Seen through a doorway, the search works.} In flat 1 ROBU
+    looks, turns round, sees Mickey through the doorway up to 4\,m away,
+    turns to it, drives through and arrives. That took a median of 26\,s,
+    in all 10 runs.
+  \item \textbf{Out of sight, leaving the first room is mostly luck.} In the
+    other flats ROBU found Mickey in only 1 to 7 of 10 runs within 8 minutes,
+    and in the zig-zag flat it left room A in only half the runs. In those
+    flats it spent 60--75\,\% of the time roaming and about 18\,\% looking.
+    Three causes:
+    \begin{itemize}
+      \item In a 3\,m room nearly every wall reads 200 to 300\,cm, so the
+        room bonus for 200\,cm or more does not single out the doorway,
+        which reads as open.
+      \item A direction counts as unlooked-at again after 20 to 30\,s, so
+        ROBU keeps re-exploring the same room.
+      \item A 20\,s leg is about 8\,m: in a 3\,m room ROBU bounces between
+        walls, and finds an 80\,cm doorway in a corner only by chance.
+    \end{itemize}
+  \item \textbf{Detection is not what limits it.} The weaker detector changed
+    little: ROBU recognised Mickey whenever it was in view and near.
+  \item \textbf{Collisions: door frames, and walls met at a shallow angle.}
+    There were 34 collisions in the 60 runs with the measured detector.
+    \begin{itemize}
+      \item 23 came in obstacle avoidance's drives while roaming: clipping a
+        door frame while the sonar reads clear space beyond it, or running
+        nearly parallel to a wall, which sends the echo away. The sideways
+        glance sees the wall, but sometimes steers away too late.
+      \item 7 came while driving straight to Mickey seen through a doorway at
+        an angle: the straight line clips the door frame while the sonar
+        looks through the gap.
+    \end{itemize}
+\end{itemize}
+
+\paragraph{What the results point to.} These changes are suggested, not
+made yet:
+\begin{enumerate}
+  \item Prefer what reads \emph{beyond} the room: a much larger bonus for no
+    echo or over 350\,cm (a doorway or a hall) than for 200--300\,cm (the far
+    wall of this room).
+  \item Remember places, not only directions: keep a coarse grid of where
+    ROBU has been and what it has seen, from the encoders and the sonar, as
+    Yamauchi did with sonar \cite{yamauchi1997}. Then drive to frontiers
+    (doorways) and leave rooms already covered.
+  \item End an exploring leg just past an opening, with a look round, rather
+    than after a fixed 20\,s.
+  \item Line up square to an opening before driving through it, both
+    exploring and driving to Mickey seen through one, and check the sonar a
+    little to each side of the way.
+\end{enumerate}
+
+\paragraph{Limits.} These are simulations, and the floor will differ:
+\begin{itemize}
+  \item the detector is less sure in poor light or with the doll seen from
+    behind;
+  \item real door frames, carpets and furniture echo differently;
+  \item the assumed models in Table~\ref{tab:sim-models} may be off.
+\end{itemize}
+The comparisons between flats, and the failure to find doorways, do not
+depend on those details.
+
+\paragraph{Running it again.} \texttt{make SEEK\_SIM} builds the simulator.
+The scenarios, measured models, runs and an animated replay are kept outside
+the repo, in \texttt{\textasciitilde/ROBU\_sims} on the Mac:
+\begin{itemize}
+  \item \texttt{run\_all.sh} runs every flat;
+  \item \texttt{summarize.py} prints the table;
+  \item \texttt{make\_doc\_figures.py} redraws this section's figures and
+    table.
+\end{itemize}
+One run is
+\texttt{./seek\_sim.exe <scenario.txt> <seed> <out.json> [seconds] [detector scale]}.
+
+\clearpage
+\begin{thebibliography}{99}
+\bibitem{koopman1957} B.~O. Koopman, ``The theory of search. Part III: The
+  optimum distribution of searching effort,'' \emph{Operations Research},
+  5(5), 1957.
+\bibitem{stone1975} L.~D. Stone, \emph{Theory of Optimal Search}. Academic
+  Press, 1975.
+\bibitem{ye1999} Y.~Ye and J.~K. Tsotsos, ``Sensor planning for 3D object
+  search,'' \emph{Computer Vision and Image Understanding}, 73(2), 1999.
+\bibitem{shubina2008} K.~Shubina and J.~K. Tsotsos, ``Visual search for an
+  object in a 3D environment using a mobile robot,'' Technical Report
+  CSE-2008-02, York University, 2008.
+\bibitem{rasouli2018} A.~Rasouli, P.~Lanillos, G.~Cheng and J.~K. Tsotsos,
+  ``Attention-based active visual search for mobile robots,''
+  arXiv:1807.10744, 2018.
+\bibitem{zeng2020} R.~Zeng, Y.~Wen, W.~Zhao and Y.-J. Liu, ``View planning
+  in robot active vision: A survey of systems, algorithms, and
+  applications,'' \emph{Computational Visual Media}, 6, 2020.
+\bibitem{yamauchi1997} B.~Yamauchi, ``A frontier-based approach for
+  autonomous exploration,'' in \emph{Proc.\ IEEE CIRA}, pp.~146--151, 1997.
+\bibitem{chaplot2020} D.~S. Chaplot, D.~Gandhi, A.~Gupta and R.~Salakhutdinov,
+  ``Object goal navigation using goal-oriented semantic exploration,'' in
+  \emph{NeurIPS}, 2020 (arXiv:2007.00643).
+\bibitem{yokoyama2024} N.~Yokoyama, S.~Ha, D.~Batra, J.~Wang and B.~Bucher,
+  ``VLFM: Vision-language frontier maps for zero-shot semantic navigation,''
+  in \emph{Proc.\ IEEE ICRA}, 2024 (arXiv:2312.03275).
+\bibitem{aydemir2013} A.~Aydemir, A.~Pronobis, M.~G\"obelbecker and
+  P.~Jensfelt, ``Active visual object search in unknown environments using
+  uncertain semantics,'' \emph{IEEE Transactions on Robotics}, 29(4), 2013.
+\bibitem{bormann2016} R.~Bormann, F.~Jordan, W.~Li, J.~Hampp and
+  M.~H\"agele, ``Room segmentation: Survey, implementation, and analysis,''
+  in \emph{Proc.\ IEEE ICRA}, pp.~1019--1026, 2016.
+\bibitem{wandzel2019} A.~Wandzel, Y.~Oh, M.~Fishman, N.~Kumar, L.~L.~S. Wong
+  and S.~Tellex, ``Multi-object search using object-oriented POMDPs,'' in
+  \emph{Proc.\ IEEE ICRA}, 2019.
+\bibitem{zheng2021} K.~Zheng, Y.~Sung, G.~Konidaris and S.~Tellex,
+  ``Multi-resolution POMDP planning for multi-object search in 3D,'' in
+  \emph{Proc.\ IEEE/RSJ IROS}, 2021 (arXiv:2005.02878).
+\bibitem{choset2001} H.~Choset, ``Coverage for robotics: A survey of recent
+  results,'' \emph{Annals of Mathematics and Artificial Intelligence}, 31,
+  2001.
+\end{thebibliography}
 
 \end{document}

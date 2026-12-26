@@ -1,0 +1,537 @@
+// Offline test of Find Mickey as it runs now: mickey_seeker.h and avoider.h (the decisions, on the remote's
+// computer) and follow_target.h (Follow Mickey: the head's tracking, the doll's distance from its box), all
+// unchanged, driving a simulated ROBU in a simulated flat. ROBU carries out each step like RCBot3 (ROBU3B: edge
+// limits, its own sonar stop, the straight lock, the head at 400 degrees a second), with Wi-Fi delays between,
+// and the camera's frames reach the remote late (as on ROBU) with the Mickey model's boxes made up from what
+// the camera would see.
+//
+// The models are ROBU's own (2026-12-26, ~/ROBU_sims/model: extract_model.py, detect_model.py over the ride
+// logs): the wheels' edges/s by PWM on the floor, spins of ~290 degrees a second at PWM 440, Find Mickey's
+// turns ending 9 (left) / 15 (right) degrees past what was asked, telemetry every ~28 ms, Wi-Fi 9 ms median
+// extra (20 ms p90), sonar within 0.5 cm, the Mickey model's hit rate, scores, box shape and jitter by the
+// doll's size in the picture (from running it on 7768 of ROBU's frames). Assumed (not measurable from the
+// logs): spins really turn 1 +- 5% of what the encoders say, the heading wanders 3 degrees a metre driving,
+// a doll is not recognised in a frame blurred by a spin (and seldom with the head moving fast), false boxes
+// in 0.3% of frames.
+//
+//   make SEEK_SIM && ./seek_sim.exe <scenario.txt> <seed> <out.json> [max seconds 480] [detector scale 1]
+//   ./seek_sim.exe --spin-cal          the simulated ROBU's turns past the asked angle, to compare with ROBU's
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <random>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <opencv2/core.hpp>
+#include <opencv2/dnn.hpp>
+#include <opencv2/imgproc.hpp>
+#include "../vision/yolox_detector.h"
+#define private public   // the simulator reads the seeker's map of looked-at directions, for the animation
+#include "../vision/follow_target.h"
+#include "../main/mickey_seeker.h"
+#undef private
+using namespace std;
+
+// ---------------- the flat ----------------
+struct Seg { double x1, y1, x2, y2; };
+struct Room { string name; double x0, y0, x1, y1; };
+vector<Seg> walls;
+vector<Room> rooms;
+double mx = 0, my = 0;                       // Mickey (on the floor)
+const double SPECULAR_DEG = 40;              // the sonar hears a wall only within this of square on (or its corners)
+double ray(double x, double y, double a, bool sonar) {
+    double best = 1e9, dx = cos(a), dy = sin(a);
+    for (auto& s : walls) {
+        double ex = s.x2 - s.x1, ey = s.y2 - s.y1, den = dx * ey - dy * ex;
+        if (fabs(den) < 1e-12) continue;
+        double t = ((s.x1 - x) * ey - (s.y1 - y) * ex) / den, u = ((s.x1 - x) * dy - (s.y1 - y) * dx) / den;
+        if (!(t > 0 && u >= 0 && u <= 1) || t >= best) continue;
+        if (sonar) {
+            double len = hypot(ex, ey), inc = acos(min(1.0, fabs(dx * ey - dy * ex) / len)) * 180 / M_PI;
+            double from_end = min(u, 1 - u) * len;
+            if (inc > SPECULAR_DEG && from_end > 3) { best = min(best, 1e8); continue; }   // blocks, no echo
+        }
+        best = t;
+    }
+    return best >= 1e8 ? 1e9 : best;
+}
+bool blocked(double x0, double y0, double x1, double y1) {   // a wall or furniture between two points
+    for (auto& s : walls) {
+        double d1x = x1 - x0, d1y = y1 - y0, d2x = s.x2 - s.x1, d2y = s.y2 - s.y1, den = d1x * d2y - d1y * d2x;
+        if (fabs(den) < 1e-12) continue;
+        double t = ((s.x1 - x0) * d2y - (s.y1 - y0) * d2x) / den, u = ((s.x1 - x0) * d1y - (s.y1 - y0) * d1x) / den;
+        if (t > 1e-6 && t < 1 - 1e-6 && u >= 0 && u <= 1) return true;
+    }
+    return false;
+}
+double seg_dist(double px, double py, const Seg& s) {
+    double ex = s.x2 - s.x1, ey = s.y2 - s.y1, t = ((px - s.x1) * ex + (py - s.y1) * ey) / (ex * ex + ey * ey);
+    t = max(0.0, min(1.0, t));
+    return hypot(px - s.x1 - t * ex, py - s.y1 - t * ey);
+}
+string room_of(double x, double y) {
+    for (auto& r : rooms) if (x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1) return r.name;
+    return "?";
+}
+
+// ---------------- ROBU's wheels (measured: extract_model.py) ----------------
+// edges/s by PWM on the floor, driving ahead: the left wheel is the stronger
+double curve(double pwm, bool left) {
+    static const double P[] = {340, 360, 380, 400, 420, 440, 460, 480, 500, 700};
+    static const double L[] = {0, 24, 46, 79, 86, 95, 108, 121, 125, 125};
+    static const double R[] = {21, 31, 45, 57, 67, 78, 87, 99, 107, 110};
+    const double* v = left ? L : R;
+    if (pwm < 335) return 0;
+    if (pwm <= P[0]) return v[0];
+    for (int i = 0; i < 9; i++) if (pwm <= P[i + 1]) return v[i] + (v[i + 1] - v[i]) * (pwm - P[i]) / (P[i + 1] - P[i]);
+    return v[9];
+}
+double SPIN_FACTOR = 0.75;                   // spinning, the wheels scrub: 0.75 of the driving speed (290 deg/s at 440)
+double TAU_ON = 0.08, TAU_OFF_L = 0.25, TAU_OFF_R = 0.09;
+double TAU_SPIN_OFF[2] = {0.13, 0.158};   // a spin coasting (left, right): tuned by --spin-cal to ROBU's turns
+const double TRACK = 13.3, MMPE = 0.51, R_BOT = 10, DT = 0.002;
+
+std::mt19937 rng;
+double U() { return uniform_real_distribution<double>(0, 1)(rng); }
+double N(double sd) { return normal_distribution<double>(0, sd)(rng); }
+
+struct Step { unsigned at; int goal, dir, speed, balance, pan, tilt, coast, flags; double limit, stop; };
+struct Tele { unsigned at, ms, pings, ping_t; double cm; long el, er; int pan, tilt, dir, done, why; };
+
+// ROBU: the plant (wheels, head, sonar) and RCBot3's step handling
+struct Robu {
+    double x = 0, y = 0, th = 0;             // cm, rad
+    double vl = 0, vr = 0, accl = 0, accr = 0, cam = 90, tilt = 90, cur_pwm = 0;
+    long el = 0, er = 0;
+    int cur_dir = 0;
+    double spin_k = 1;                       // this spin: how far ROBU really turns per encoder degree
+    int spin_dir_seen = 0;
+    // sonar
+    unsigned pings = 0, ping_t = 0, next_ping = 0, ping_done = 0, ping_start = 0, head_still_since = 0;
+    double sample = 500, ping_val = 0, still_pan = -1, still_tilt = -1;
+    bool ping_busy = false;
+    // RCBot3's brain step
+    Step cmd = {0, -1, 0, 0, 0, 90, 90, 0, 0, 0, 0};
+    bool brain_on = false, counting = false, ended = false;
+    int goal = -1, done_goal = -1, done_why = 0;
+    long gel = 0, ger = 0, rate_e = 0;
+    unsigned rate_t = 0, brain_rx = 0;
+    double edge_rate = 0;
+    unsigned last_contact = 0, last_contact_end = 0;
+    int hits = 0, doll_touches = 0; bool was_hit = false, was_doll = false; double travelled = 0;
+    std::function<void(const char*)> on_hit;   // a collision: what was hit
+    double body_rate = 0, head_rate = 0;     // deg/s now (for the camera's blur)
+
+    void receive(const Step& s, unsigned now) {
+        brain_rx = now;
+        if (s.goal < 0) { brain_on = false; return; }
+        brain_on = true;
+        if (s.goal != goal) { goal = s.goal; counting = false; ended = false; }
+        cmd = s;
+    }
+    double sonar_now(double& dl) {   // a ping's reading now (cm; 500 nothing in range)
+        double a = th + (cam - 90) * M_PI / 180, d = 1e9;
+        for (double o = -12; o <= 12; o += 1) d = min(d, ray(x, y, a + o * M_PI / 180, true) / cos(o * M_PI / 180 * 0.5));
+        // the doll is soft: an echo only close, and only now and then
+        double md = hypot(mx - x, my - y), mb = fabs(remainder(atan2(my - y, mx - x) - a, 2 * M_PI)) * 180 / M_PI;
+        if (md < 45 && mb < 14 && U() < 0.5) d = min(d, md - 5);
+        dl = d;
+        return d > 400 ? 500 : d + N(0.5);
+    }
+    // one 2 ms tick; returns true when ROBU wants to send telemetry now
+    bool tick(unsigned now, bool& fresh) {
+        if (brain_on && now - brain_rx > 300) brain_on = false;   // RCBot3's watchdog
+        if (!ping_busy && now >= next_ping) {
+            ping_busy = true; ping_start = now;
+            double d;
+            ping_val = sonar_now(d);
+            ping_done = now + (unsigned)(d > 400 ? 30 : d * 0.058) + 1;
+        }
+        fresh = false;
+        if (ping_busy && now >= ping_done) { ping_busy = false; sample = ping_val; ping_t = ping_start; pings++; next_ping = now + 40; fresh = true; }
+        if (now - rate_t >= 50) { if (rate_t) edge_rate = (el + er - rate_e) / 2.0 / ((now - rate_t) / 1000.0); rate_e = el + er; rate_t = now; }
+        bool tele_now = fresh && brain_on;
+        if (brain_on && !ended && cmd.dir) {
+            if (!counting && cur_dir == cmd.dir) { counting = true; gel = el; ger = er; }
+            double done = counting ? ((el - gel) + (er - ger)) / 2.0 : 0;
+            int why = 0;
+            bool loose = cmd.flags & 2;
+            if (cmd.limit > 0 && counting && done + edge_rate * cmd.coast / 1000.0 >= cmd.limit) why = 1;
+            else if (cmd.stop > 0 && cmd.dir == 1 && fresh && sample >= 0 && sample < 500 &&
+                     (loose ? fabs(cam - 90) < 12 : fabs(cam - 90) < 2 && (int)(ping_t - head_still_since) >= 60) &&
+                     sample < cmd.stop) why = 2;
+            if (why) { ended = true; done_goal = goal; done_why = why; tele_now = true; }
+        }
+        int tdir = brain_on ? (ended ? 0 : cmd.dir) : 0, tspeed = cmd.speed, tbal = brain_on ? cmd.balance : 0;
+        double tpan = brain_on ? cmd.pan : cam, ttilt = brain_on ? cmd.tilt : tilt;
+        // head: straight there at 400 degrees a second (RCBot3's BRAIN_HEAD_DEG_PER_S)
+        double hstep = 400 * DT, dp = tpan - cam, dtl = ttilt - tilt, p0 = cam, t0 = tilt;
+        cam += dp > hstep ? hstep : dp < -hstep ? -hstep : dp;
+        tilt += dtl > hstep ? hstep : dtl < -hstep ? -hstep : dtl;
+        head_rate = max(fabs(cam - p0), fabs(tilt - t0)) / DT;
+        if (fabs(cam - still_pan) > 0.05 || fabs(tilt - still_tilt) > 0.05) { still_pan = cam; still_tilt = tilt; head_still_since = now; }
+        // motors, ramping as RCBot3 (3000 PWM/s up, 8000 down, 300 to start)
+        double want = tdir ? tspeed : 0;
+        if (cur_dir != tdir) {
+            if (cur_pwm > 300) cur_pwm -= 8000 * DT;
+            else { cur_pwm = 0; if (tdir) cur_pwm = min(want, 300.0); cur_dir = tdir; }
+        } else if (cur_dir) {
+            if (cur_pwm < want) cur_pwm = min(want, cur_pwm + 3000 * DT); else cur_pwm = max(want, cur_pwm - 8000 * DT);
+        }
+        int sl = (cur_dir == 2 || cur_dir == 4) ? -1 : 1, sr = (cur_dir == 3 || cur_dir == 4) ? -1 : 1;
+        double tl, tr;
+        bool lock = (cmd.flags & 1) && (cur_dir == 1 || cur_dir == 4) && brain_on;
+        double k = pow(1.05, abs(tbal));   // the balance in steps of 5% (RCBot3's balance_percent)
+        if (lock) {   // the straight lock: both wheels at the same speed, the balance steering by its ratio
+            double base = (curve(cur_pwm, true) + curve(cur_pwm, false)) / 2;
+            tl = base * (tbal > 0 ? k : 1); tr = base * (tbal < 0 ? k : 1);
+        } else {
+            double pl = tbal > 0 ? cur_pwm * k : cur_pwm, pr = tbal < 0 ? cur_pwm * k : cur_pwm;
+            tl = curve(pl, true); tr = curve(pr, false);
+        }
+        tl = cur_dir ? sl * tl : 0; tr = cur_dir ? sr * tr : 0;
+        bool spinning = cur_dir == 2 || cur_dir == 3;
+        if (spinning) { tl *= SPIN_FACTOR; tr *= SPIN_FACTOR; }
+        if (spinning && spin_dir_seen != cur_dir) spin_k = 1 + N(0.05);   // a new spin: its own slip
+        if (cur_dir) spin_dir_seen = cur_dir;
+        bool was_spin = spin_dir_seen == 2 || spin_dir_seen == 3;
+        double ts = TAU_SPIN_OFF[spin_dir_seen == 3];
+        double taul = cur_dir ? TAU_ON : was_spin ? ts : TAU_OFF_L, taur = cur_dir ? TAU_ON : was_spin ? ts : TAU_OFF_R;
+        vl += (tl - vl) * (1 - exp(-DT / taul)); vr += (tr - vr) * (1 - exp(-DT / taur));
+        if (!cur_dir && fabs(vl) < 8) vl = 0;
+        if (!cur_dir && fabs(vr) < 8) vr = 0;
+        if (!cur_dir && !vl && !vr) spin_dir_seen = 0;
+        double dl = vl * DT * MMPE, dr = vr * DT * MMPE, ds = (dl + dr) / 2;
+        double dth = (dr - dl) / TRACK * (fabs(dr - dl) > fabs(dl + dr) ? spin_k : 1) + N(0.052 * sqrt(fabs(ds) / 100 + 1e-12));
+        double nx = x + ds * cos(th), ny = y + ds * sin(th);
+        bool hit = false, doll = hypot(nx - mx, ny - my) < R_BOT + 6;   // the doll itself (soft: a touch)
+        for (auto& s : walls) if (seg_dist(nx, ny, s) < R_BOT) hit = true;
+        if (hit) last_contact = now;
+        if (hit && !was_hit && now - last_contact_end > 1500) {   // a new collision (not the same one again)
+            hits++;
+            if (on_hit) on_hit(cur_dir == 1 ? "driving ahead" : cur_dir == 4 ? "backing up" : cur_dir ? "spinning" : "coasting");
+        }
+        if (doll && !was_doll) doll_touches++;
+        if (!hit && was_hit) last_contact_end = now;
+        was_hit = hit; was_doll = doll;
+        hit = hit || doll;
+        if (!hit) { x = nx; y = ny; travelled += fabs(ds); }
+        th += dth;
+        body_rate = fabs(dth) / DT * 180 / M_PI;
+        accl += fabs(vl * DT); accr += fabs(vr * DT);
+        while (accl >= 1) { accl -= 1; el++; }
+        while (accr >= 1) { accr -= 1; er++; }
+        return brain_on && tele_now;
+    }
+};
+
+// ---------------- the camera and the Mickey model (measured: detect_model.py) ----------------
+const double F = 692, W = 640, H = 480, CAM_PITCH = 11.5, CAM_H = 3.6, DOLL_W = 15.2, DOLL_H = 25.4;
+double DET_SCALE = 1;
+// hit rate on the whole frame by box height (px); a magnified tile sees a box twice as big
+double p_hit(double h) {
+    static const double HB[] = {0, 20, 25, 35, 50, 70, 100, 140, 200, 300, 2000};
+    static const double PB[] = {0, 0.15, 0.55, 0.9, 0.95, 0.93, 0.92, 0.87, 0.94, 0.99, 0.99};
+    for (int i = 0; i < 10; i++) if (h < HB[i + 1]) return PB[i] + (PB[i + 1] - PB[i]) * (h - HB[i]) / (HB[i + 1] - HB[i]);
+    return 0.99;
+}
+double score_med(double h) { return h < 35 ? 0.58 : h < 50 ? 0.64 : h < 70 ? 0.78 : 0.82; }
+struct Pose { unsigned t; double x, y, th, pan, tilt, body_rate, head_rate; };
+
+// what the camera shows of the doll in a frame taken at pose p: the doll's box, or none.
+// truth_visible: in the view and not hidden (for the record), whatever the detector makes of it
+bool doll_box(const Pose& p, const cv::Rect* zoom, cv::Rect& box, float& score, bool& truth_visible) {
+    truth_visible = false;
+    double d = hypot(mx - p.x, my - p.y);
+    if (d < 5) return false;
+    double yaw = p.th + (p.pan - 90) * M_PI / 180;
+    double rel = remainder(atan2(my - p.y, mx - p.x) - yaw, 2 * M_PI);
+    if (fabs(rel) > 80 * M_PI / 180) return false;
+    double axis_up = (90 - p.tilt) + CAM_PITCH;                            // degrees above level
+    double up = atan((DOLL_H / 2 - CAM_H) / d) * 180 / M_PI - axis_up;     // the doll's middle against the axis
+    double cx = W / 2 - F * tan(rel), cy = H / 2 - F * tan(up * M_PI / 180);
+    double bh = F * DOLL_H / d, bw = F * DOLL_W / d;
+    // hidden? rays to its left edge, middle and right edge (at the camera's height: furniture is solid)
+    double nx = -(my - p.y) / d, ny = (mx - p.x) / d;
+    int seen = 0; bool left_ok = false, right_ok = false;
+    for (int k = -1; k <= 1; k++) {
+        double tx = mx + k * nx * DOLL_W / 2 * 0.9, ty = my + k * ny * DOLL_W / 2 * 0.9;
+        bool ok = !blocked(p.x, p.y, tx, ty);
+        seen += ok;
+        if (k == -1) right_ok = ok; else if (k == 1) left_ok = ok;
+    }
+    if (seen == 0) return false;
+    double x0 = cx - bw / 2, x1 = cx + bw / 2, y0 = cy - bh / 2, y1 = cy + bh / 2;
+    if (seen < 3) {   // one side hidden: the box covers the rest
+        if (!left_ok) x0 = cx; else if (!right_ok) x1 = cx;
+    }
+    double vx0 = max(0.0, x0), vx1 = min(W, x1), vy0 = max(0.0, y0), vy1 = min(H, y1);
+    if (vx1 - vx0 < 4 || vy1 - vy0 < 4) return false;
+    double shown = (vx1 - vx0) * (vy1 - vy0) / ((x1 - x0) * (y1 - y0));
+    bool overfills = bh > H * 0.9;
+    if (shown < 0.45 && !overfills) return false;   // mostly out of the frame
+    truth_visible = true;
+    // the detector: by size; a tile magnifies 2x (where the box is in it); blur from a spin or a fast head
+    double h = vy1 - vy0, p_ = p_hit(bh);
+    bool in_zoom = zoom && cx > zoom->x && cx < zoom->x + zoom->width && cy > zoom->y && cy < zoom->y + zoom->height;
+    if (zoom) p_ = in_zoom ? (bh < 150 ? p_hit(2 * bh) : 0.5 * p_hit(bh)) : 0;   // a zoom frame looks only there
+    if (seen < 3) p_ *= seen == 2 ? 0.7 : 0.3;
+    if (p.body_rate > 60) p_ *= 0.1;
+    if (p.head_rate > 150) p_ *= 0.4;
+    p_ *= DET_SCALE;
+    if (d > 650) p_ = 0;
+    if (U() >= p_) return false;
+    // the box as the model draws it: wider than the doll (height 1.31 x width, measured), jitter
+    double hh = h * (1 + N(0.03)), ww = min(hh, bh) / max(0.9, 1.31 + N(0.12));
+    if (vx0 <= 0 || vx1 >= W || seen < 3) ww = vx1 - vx0;   // cut or half hidden: as shown
+    double ccx = (vx0 + vx1) / 2 + N(0.04 * ww), ccy = (vy0 + vy1) / 2 + N(0.04 * hh);
+    int bx = (int)lround(max(0.0, ccx - ww / 2)), by = (int)lround(max(0.0, ccy - hh / 2));
+    box = cv::Rect(bx, by, (int)lround(min(W - bx, ww)), (int)lround(min(H - by, hh)));
+    score = (float)max(0.25, min(0.97, score_med(bh) + N(0.09)));
+    return box.width > 2 && box.height > 2;
+}
+
+// ---------------- the simulation ----------------
+struct Ev { double t; string text; };
+string esc(const string& s) {
+    string o;
+    for (char c : s) { if (c == '"' || c == '\\') o += '\\'; if (c == '\n') continue; o += c; }
+    return o;
+}
+
+int spin_cal() {   // ROBU's spins on their own: how far past the asked angle they end (encoders)
+    for (int side = 2; side <= 3; side++) {
+        double sum = 0; int n = 0;
+        for (double asked : {25.0, 40.0, 55.0, 70.0, 85.0}) for (int rep = 0; rep < 6; rep++) {
+            Robu r; walls.clear(); mx = my = 1e5;
+            unsigned now = 2;
+            Step s = {0, 1, side, AUTO_TURN_POWER, 0, 90, 90, (int)lround(AUTO_TURN_COAST_S * 1000), 0, asked / AUTO_DEG_PER_EDGE, 0};
+            for (; now < 4000; now += 2) {
+                if (now % 20 == 0) r.receive(s, now);
+                bool f; r.tick(now, f);
+            }
+            double turned = (r.el + r.er) / 2.0 * AUTO_DEG_PER_EDGE;
+            sum += turned - asked; n++;
+        }
+        printf("%s: turned %.1f degrees past the asked angle on average (ROBU, Find Mickey's turns: left 9.4, right 14.8)\n",
+               side == 2 ? "left" : "right", sum / n);
+    }
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && !strcmp(argv[1], "--spin-cal")) {
+        if (argc > 3) { TAU_SPIN_OFF[0] = atof(argv[2]); TAU_SPIN_OFF[1] = atof(argv[3]); }
+        return spin_cal();
+    }
+    if (argc < 4) { fprintf(stderr, "seek_sim.exe <scenario.txt> <seed> <out.json> [max s] [detector scale]\n"); return 1; }
+    int seed = atoi(argv[2]);
+    double T = argc > 4 ? atof(argv[4]) : 480;
+    DET_SCALE = argc > 5 ? atof(argv[5]) : 1;
+    rng.seed(seed * 7919 + 17);
+    Robu robu;
+    double start_h = 0;
+    {
+        ifstream in(argv[1]);
+        string line;
+        while (getline(in, line)) {
+            istringstream ss(line); string k; ss >> k;
+            if (k == "wall") { Seg s; ss >> s.x1 >> s.y1 >> s.x2 >> s.y2; walls.push_back(s); }
+            else if (k == "box") { double x, y, w, h; ss >> x >> y >> w >> h;
+                walls.push_back({x, y, x + w, y}); walls.push_back({x + w, y, x + w, y + h});
+                walls.push_back({x + w, y + h, x, y + h}); walls.push_back({x, y + h, x, y}); }
+            else if (k == "room") { Room r; ss >> r.name >> r.x0 >> r.y0 >> r.x1 >> r.y1; rooms.push_back(r); }
+            else if (k == "robu") { ss >> robu.x >> robu.y >> start_h; }
+            else if (k == "mickey") { ss >> mx >> my; }
+        }
+    }
+    // each run its own start: a little off the scenario's place and heading
+    robu.x += N(8); robu.y += N(8); start_h += N(10);
+    robu.th = start_h * M_PI / 180;
+    mx += N(5); my += N(5);
+
+    // the remote
+    Avoider avoider;
+    MickeySeeker seeker(avoider);
+    FollowTarget follow;
+    vector<Ev> events;
+    unsigned now = 2;
+    const unsigned MAC0 = 1000, ROBU0 = 7000;   // the two clocks differ (as they do)
+    auto mac = [&](unsigned t) { return t + MAC0; };
+    robu.on_hit = [&](const char* how) {
+        char m[200];
+        snprintf(m, sizeof(m), "SIM: COLLISION %s at (%.0f, %.0f), phase \"%s\", avoider %d, sonar %.0f cm, head %.0f", how, robu.x, robu.y,
+                 MickeySeeker::text(seeker.code()), avoider.code(), robu.sample, robu.cam);
+        events.push_back({now / 1000.0, m});
+    };
+    seeker.log = [&](const char* text) { string t(text); while (!t.empty() && t.back() == '\n') t.pop_back(); events.push_back({now / 1000.0, t}); };
+    avoider.log = [&](const char* text) { string t(text); while (!t.empty() && t.back() == '\n') t.pop_back(); events.push_back({now / 1000.0, "avoider: " + t}); };
+    deque<Step> to_robu; deque<Tele> to_mac;
+    exponential_distribution<double> wifi(1.0 / 7);
+    auto delay = [&]() { return (unsigned)lround(3 + wifi(rng) + (U() < 0.01 ? 150 : 0)); };
+    double rpan = 90, rtilt = 90;                 // the remote's head angles (Follow Mickey's aim)
+    unsigned search_seen = 0, mac_pings = 0, last_tele_sent = 0, next_frame = 40;
+    int last_done = -1;
+    bool started = false, zoom_pending = false; cv::Rect zoom_roi; unsigned mickey_turn = 0;
+    deque<Pose> hist;
+    // the record
+    struct Rec { double t, x, y, th; int pan, tilt, code, av; bool vis, seen; double sonar, dist; };
+    vector<Rec> rec;
+    struct MapSnap { double t, offset; vector<int> stale; vector<int> room; };
+    vector<MapSnap> maps;
+    double t_first_seen = -1, t_first_confirm = -1, t_arrive = -1, arrive_true_dist = -1;
+    int false_confirms = 0; bool truth_vis_now = false, was_confirmed = false;
+    unsigned arrived_since = 0;
+    vector<pair<double, string>> room_path;
+    map<int, double> time_in;
+    int detected_frames = 0, visible_frames = 0;
+    double last_rec = -1, last_map = -1;
+    bool finished = false;
+
+    for (; now < T * 1000 && !finished; now += 2) {
+        // ---- ROBU ----
+        while (!to_robu.empty() && to_robu.front().at <= now) { robu.receive(to_robu.front(), now); to_robu.pop_front(); }
+        bool fresh;
+        bool tele_now = robu.tick(now, fresh);
+        if (!started && now >= 20) tele_now = true;   // the first telemetry wakes the remote
+        if (tele_now || (robu.brain_on && now - last_tele_sent >= 20)) {
+            last_tele_sent = now;
+            to_mac.push_back({now + delay(), now + ROBU0, robu.pings, robu.ping_t + ROBU0, robu.sample, robu.el, robu.er,
+                              (int)lround(robu.cam), (int)lround(robu.tilt), robu.cur_dir, robu.done_goal, robu.done_why});
+        }
+        hist.push_back({now, robu.x, robu.y, robu.th, robu.cam, robu.tilt, robu.body_rate, robu.head_rate});
+        while (hist.size() > 300) hist.pop_front();
+        // ---- the remote: telemetry (its net thread) ----
+        while (!to_mac.empty() && to_mac.front().at <= now) {
+            Tele t = to_mac.front(); to_mac.pop_front();
+            unsigned mnow = mac(now);
+            follow.head(mnow, t.pan, t.tilt);
+            if (!started) {
+                started = true; last_done = t.done; mac_pings = t.pings;
+                follow.toggle(mnow);   // Follow Mickey on (Find Mickey uses it)
+                seeker.start(mnow, t.ms);
+            }
+            bool f = t.pings != mac_pings; mac_pings = t.pings;
+            if (t.done >= 0 && t.done != last_done) { last_done = t.done; seeker.robu_done(t.done, t.why, mnow, t.ms); }
+            seeker.step(mnow, t.ms, f, t.cm, t.ping_t, t.el, t.er, t.pan, t.dir);
+            bool seek = seeker.on();
+            to_robu.push_back({now + delay(), seek ? seeker.goal : -1, seeker.dir, seeker.speed, seeker.balance, seeker.pan, seeker.tilt,
+                               seeker.coast_ms, (seeker.lock ? 1 : 0) | (seeker.loose_stop ? 2 : 0), seeker.limit_edges, seeker.stop_cm});
+        }
+        // ---- the remote: a video frame (28 a second), taken ~150 ms ago, analysed ----
+        if (started && now >= next_frame) {
+            next_frame = now + 36;
+            unsigned mnow = mac(now);
+            const Pose* p = nullptr;
+            for (auto& h : hist) if (h.t + 150 >= now) { p = &h; break; }
+            vector<Detection> found;
+            bool use_zoom = zoom_pending && (mickey_turn++ & 1);   // the worker: a zoom look every other frame
+            cv::Rect box; float sc; bool vis = false;
+            if (p && doll_box(*p, use_zoom ? &zoom_roi : nullptr, box, sc, vis)) found.push_back({0, 77, sc, box});
+            if (U() < 0.003) {   // a false box now and then
+                double h = 20 + 100 * U(), w = h / (0.8 + 0.8 * U());
+                found.push_back({0, 77, (float)(0.25 + 0.35 * U()), cv::Rect((int)(U() * (W - w)), (int)(U() * (H - h)), (int)w, (int)h)});
+            }
+            if (vis) visible_frames++; if (vis && !found.empty()) detected_frames++;
+            truth_vis_now = vis;
+            if (seeker.search_req != search_seen) { search_seen = seeker.search_req; follow.restart_search(mnow); }
+            follow.max_height_cm = SEEK_MAX_HEIGHT_CM;
+            follow.update(found, (int)W, (int)H, F, mnow, rpan, rtilt, SEEK_TILT_MAX);
+            zoom_pending = follow.zoom(mnow, (int)W, (int)H, F, zoom_roi);
+            DollView v;
+            v.at = mnow;
+            v.seen = follow.seen(mnow, SEEK_SEEN_MS);
+            v.count = follow.seen_count(mnow, 1000);
+            v.dist = follow.distance_cm();
+            v.fill = follow.fill((int)W, (int)H, v.cut);
+            v.head_pan = rpan; v.head_tilt = rtilt;
+            v.passes = follow.search_passes();
+            follow.last_sighting(v.meas_t, v.meas_pan, v.meas_tilt);
+            seeker.view(v);
+            if (seeker.on() && seeker.owns_head()) { rpan = seeker.pan; rtilt = seeker.tilt; }
+            bool conf = v.seen && v.count >= SEEK_CONFIRM;
+            double td = hypot(mx - robu.x, my - robu.y);
+            if (v.seen && t_first_seen < 0 && vis) t_first_seen = now / 1000.0;
+            if (conf && !was_confirmed) {
+                if (vis || td < 40) { if (t_first_confirm < 0) t_first_confirm = now / 1000.0; }
+                else { false_confirms++; events.push_back({now / 1000.0, "SIM: confirmed a doll that is not in view (false sighting)"}); }
+            }
+            was_confirmed = conf;
+        }
+        // ---- the record ----
+        if (started) {
+            int code = seeker.code();
+            time_in[code] += 0.002;
+            if (code == 7) { if (!arrived_since) arrived_since = now; } else arrived_since = 0;
+            if (t_arrive < 0 && code == 7) { t_arrive = now / 1000.0; arrive_true_dist = hypot(mx - robu.x, my - robu.y) - R_BOT; }
+            if (arrived_since && now - arrived_since > 4000 && hypot(mx - robu.x, my - robu.y) < 90) finished = true;
+            string rm = room_of(robu.x, robu.y);
+            if (room_path.empty() || room_path.back().second != rm) room_path.push_back({now / 1000.0, rm});
+            if (now / 1000.0 - last_rec >= 0.1) {
+                last_rec = now / 1000.0;
+                rec.push_back({now / 1000.0, robu.x, robu.y, robu.th * 180 / M_PI, (int)lround(robu.cam), (int)lround(robu.tilt), code,
+                               avoider.code(), truth_vis_now, follow.seen(mac(now), SEEK_SEEN_MS), robu.sample, follow.distance_cm()});
+            }
+            if (now / 1000.0 - last_map >= 0.5) {
+                last_map = now / 1000.0;
+                MapSnap m; m.t = now / 1000.0;
+                m.offset = robu.th * 180 / M_PI - seeker.heading_;   // the seeker's encoder heading -> the world
+                unsigned mn = mac(now);
+                for (int i = 0; i < MickeySeeker::SEEK_BINS; i++) {
+                    unsigned s = seeker.seen_at_[i];
+                    m.stale.push_back(s ? (int)min(300.0, (mn - s) / 1000.0) : 300);
+                    unsigned ra = seeker.room_at_[i];
+                    m.room.push_back(ra && mn - ra < SEEK_ROOM_KEEP_MS ? (int)lround(min(500.0, seeker.room_cm_[i])) : -1);
+                }
+                maps.push_back(m);
+            }
+        }
+    }
+    // ---- the result ----
+    bool found_it = t_arrive >= 0 && arrive_true_dist < 60;
+    FILE* o = fopen(argv[3], "w");
+    fprintf(o, "{\"scenario\":\"%s\",\"seed\":%d,\"max_s\":%.0f,\"detector_scale\":%.2f,\n", esc(argv[1]).c_str(), seed, T, DET_SCALE);
+    fprintf(o, "\"result\":{\"found\":%s,\"t_first_seen\":%.1f,\"t_first_confirm\":%.1f,\"t_arrive\":%.1f,\"arrive_dist_cm\":%.0f,"
+               "\"collisions\":%d,\"doll_touches\":%d,\"false_sightings\":%d,\"travelled_m\":%.1f,\"sim_s\":%.1f,\"detect_rate\":%.3f,\"explore_legs\":%d,\"look_behind\":%d},\n",
+            found_it ? "true" : "false", t_first_seen, t_first_confirm, t_arrive, arrive_true_dist, robu.hits, robu.doll_touches, false_confirms,
+            robu.travelled / 100, now / 1000.0, visible_frames ? (double)detected_frames / visible_frames : 0.0,
+            (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("exploring") != string::npos; }),
+            (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("look behind") != string::npos; }));
+    fprintf(o, "\"time_in\":{");
+    bool first = true;
+    for (auto& kv : time_in) { fprintf(o, "%s\"%s\":%.1f", first ? "" : ",", MickeySeeker::text(kv.first), kv.second); first = false; }
+    fprintf(o, "},\n\"rooms\":[");
+    for (size_t i = 0; i < room_path.size(); i++) fprintf(o, "%s[%.1f,\"%s\"]", i ? "," : "", room_path[i].first, room_path[i].second.c_str());
+    fprintf(o, "],\n\"mickey\":[%.1f,%.1f],\n\"events\":[", mx, my);
+    for (size_t i = 0; i < events.size(); i++) fprintf(o, "%s\n[%.2f,\"%s\"]", i ? "," : "", events[i].t, esc(events[i].text).c_str());
+    fprintf(o, "],\n\"trace_cols\":[\"t\",\"x\",\"y\",\"heading\",\"pan\",\"tilt\",\"phase\",\"avoider\",\"doll_in_view\",\"doll_seen\",\"sonar_cm\",\"doll_dist_est\"],\n\"trace\":[");
+    for (size_t i = 0; i < rec.size(); i++) {
+        auto& r = rec[i];
+        fprintf(o, "%s\n[%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%d,%d,%d,%.0f,%.0f]", i ? "," : "", r.t, r.x, r.y, r.th, r.pan, r.tilt, r.code, r.av,
+                r.vis, r.seen, r.sonar, r.dist);
+    }
+    fprintf(o, "],\n\"maps\":[");
+    for (size_t i = 0; i < maps.size(); i++) {
+        auto& m = maps[i];
+        fprintf(o, "%s\n[%.1f,%.1f,[", i ? "," : "", m.t, m.offset);
+        for (size_t j = 0; j < m.stale.size(); j++) fprintf(o, "%s%d", j ? "," : "", m.stale[j]);
+        fprintf(o, "],[");
+        for (size_t j = 0; j < m.room.size(); j++) fprintf(o, "%s%d", j ? "," : "", m.room[j]);
+        fprintf(o, "]]");
+    }
+    fprintf(o, "]}\n");
+    fclose(o);
+    printf("%s seed %d: %s in %.1f s (first sighting %.1f s), %.1f m, collisions %d, false sightings %d, rooms",
+           argv[1], seed, found_it ? "FOUND" : "not found", found_it ? t_arrive : now / 1000.0, t_first_confirm, robu.travelled / 100,
+           robu.hits, false_confirms);
+    for (auto& r : room_path) printf(" %s", r.second.c_str());
+    printf("\n");
+    return 0;
+}
