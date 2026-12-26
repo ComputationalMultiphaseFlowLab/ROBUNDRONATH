@@ -14,136 +14,93 @@ else
 OPENCV_FLAGS = -I/usr/local/include/opencv4 -L/usr/local/lib -lopencv_dnn -lopencv_stitching -lopencv_superres -lopencv_videostab -lopencv_aruco -lopencv_bgsegm -lopencv_bioinspired -lopencv_ccalib -lopencv_dpm -lopencv_freetype -lopencv_fuzzy -lopencv_line_descriptor -lopencv_optflow -lopencv_reg -lopencv_saliency -lopencv_stereo -lopencv_structured_light -lopencv_phase_unwrapping -lopencv_rgbd -lopencv_surface_matching -lopencv_tracking -lopencv_datasets -lopencv_text -lopencv_face -lopencv_plot -lopencv_dnn -lopencv_xfeatures2d -lopencv_shape -lopencv_video -lopencv_ximgproc -lopencv_calib3d -lopencv_features2d -lopencv_flann -lopencv_xobjdetect -lopencv_objdetect -lopencv_ml -lopencv_xphoto -lopencv_highgui -lopencv_videoio -lopencv_imgcodecs -lopencv_photo -lopencv_imgproc -lopencv_core
 endif
 
-# shared by server.exe and rc_remote3 (defined before the rules that list it: make expands a
-# rule's prerequisites when it reads the rule)
-VIDEO_OBJS = video_receiver.o yolox_detector.o
+# used by rc_remote3 (defined before the rules that list it: make expands a rule's
+# prerequisites when it reads the rule)
+VIDEO_OBJS = build/video_receiver.o build/yolox_detector.o
+
+# Sources: motor/ (motor driver: GPIO, motors, encoders, camera servos), sensors/ (ultrasonic
+# distance), vision/ (detection,
+# floor and ball finding, models), connectivity/ (video streaming and sockets), main/ (RCBot3,
+# rc_remote3, getball), telemetry/ (ride and wheel recordings), tools/ (calibration and tests).
+# Programs and objects are built here, beside this Makefile (the programs find their files from here).
 
 # headers of the shared robot code (GPIO pins, motors, camera servos, sensors)
-ROBOT_HEADERS = GPIOClass.h GPIOFun.h GOPIFun.h
+ROBOT_HEADERS = motor/GPIOClass.h motor/GOPIFun.h
 
 CFLAGS=-O2 -g `pkg-config --cflags opencv`
 LDFLAGS=`pkg-config --libs opencv`
 
-all: GETBALL
+# make: the remote (rc_remote3). make ROBU: the robot programs (on ROBU).
+all: REMOTE
+ROBU: RCBOT3 client GETBALL
 
 # --- Remote control ---
-# On ROBU: make RCBOT && ./RCBot2.exe [port]   (no port = keyboard; port = keys over TCP, e.g. nc)
-RCBOT: RCBot2.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
-	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot2.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o RCBot2.exe
-
 # RCBot3 on ROBU + rc_remote3 on the controller: hold-to-drive with a watchdog and ramping
-RCBOT3: RCBot3.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS) wheel_lock.h
-	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
+RCBOT3: main/RCBot3.cpp build/GPIOClassDef.o build/GOPIFunDef.o $(ROBOT_HEADERS) motor/wheel_lock.h sensors/sonar.h
+	g++ -O2 build/GPIOClassDef.o build/GOPIFunDef.o -I/usr/include/python3.7/ main/RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
-REMOTE: rc_remote3.cpp $(VIDEO_OBJS) floor_vision.o floor_vision.h ride_log.h wheel_log.h avoider.h
-	$(CXX) -std=c++17 -O2 -Wall rc_remote3.cpp $(VIDEO_OBJS) floor_vision.o $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) -o rc_remote3.exe
+REMOTE: main/rc_remote3.cpp $(VIDEO_OBJS) build/floor_vision.o vision/floor_vision.h vision/follow_target.h vision/detection_worker.h \
+        connectivity/robu_link.h telemetry/ride_log.h telemetry/wheel_log.h telemetry/robu_status.h main/avoider.h \
+        main/remote_config.h main/remote_input.h main/remote_canvas.h main/remote_panels.h
+	$(CXX) -std=c++17 -O2 -Wall main/rc_remote3.cpp $(VIDEO_OBJS) build/floor_vision.o $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) -o rc_remote3.exe
 # tests on the Mac: replay recorded rides through the floor camera (ride_logs/<ride> [--search] [--dump dir]),
 # and obstacle avoidance against a simulated ROBU and room
-FLOOR_TUNE: floor_tune.cpp floor_vision.o floor_vision.h yolox_detector.o
-	$(CXX) -std=c++17 -O2 -Wall floor_tune.cpp floor_vision.o yolox_detector.o $(OPENCV_FLAGS) -o floor_tune.exe
-AVOID_SIM: avoid_sim.cpp avoider.h
-	$(CXX) -std=c++17 -O2 -Wall avoid_sim.cpp -o avoid_sim.exe
+FLOOR_TUNE: tools/floor_tune.cpp build/floor_vision.o vision/floor_vision.h build/yolox_detector.o
+	$(CXX) -std=c++17 -O2 -Wall tools/floor_tune.cpp build/floor_vision.o build/yolox_detector.o $(OPENCV_FLAGS) -o floor_tune.exe
+AVOID_SIM: tools/avoid_sim.cpp main/avoider.h
+	$(CXX) -std=c++17 -O2 -Wall tools/avoid_sim.cpp -o avoid_sim.exe
 
-# shared by server.exe and rc_remote3: newest-frame video receiver, YOLOX detector
-video_receiver.o: video_receiver.cpp video_receiver.h config.h
-	$(CXX) -O2 -c video_receiver.cpp $(OPENCV_FLAGS)
-yolox_detector.o: yolox_detector.cpp yolox_detector.h
-	$(CXX) -O2 -c yolox_detector.cpp $(OPENCV_FLAGS)
+# rc_remote3's newest-frame video receiver (connectivity/) and YOLOX detector (vision/)
+build/video_receiver.o: connectivity/video_receiver.cpp connectivity/video_receiver.h connectivity/config.h | build
+	$(CXX) -O2 -c connectivity/video_receiver.cpp $(OPENCV_FLAGS) -o $@
+build/yolox_detector.o: vision/yolox_detector.cpp vision/yolox_detector.h | build
+	$(CXX) -O2 -c vision/yolox_detector.cpp $(OPENCV_FLAGS) -o $@
 # rc_remote3's floor camera: where the floor ends in each frame (distances for obstacle avoidance)
-floor_vision.o: floor_vision.cpp floor_vision.h
-	$(CXX) -O2 -c floor_vision.cpp $(OPENCV_FLAGS)
+build/floor_vision.o: vision/floor_vision.cpp vision/floor_vision.h | build
+	$(CXX) -O2 -c vision/floor_vision.cpp $(OPENCV_FLAGS) -o $@
 
-# Burst-mode calibration on ROBU: wheel encoder counts per RCBot2 burst at several powers
-BURSTCAL: burst_cal.cpp
-	g++ -O2 -Wall burst_cal.cpp -lwiringPi -lpthread -o burst_cal.exe
+# Burst calibration on ROBU: wheel encoder counts per motor burst at several powers
+BURSTCAL: tools/burst_cal.cpp
+	g++ -O2 -Wall tools/burst_cal.cpp -lwiringPi -lpthread -o burst_cal.exe
 
 # straight_cal (on ROBU): measure the wheel power ratios for driving straight -> wheel_cal.txt
-STRAIGHTCAL: straight_cal.cpp wheel_lock.h GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
-	g++ -O2 -Wall GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ straight_cal.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o straight_cal.exe
+STRAIGHTCAL: tools/straight_cal.cpp motor/wheel_lock.h sensors/sonar.h build/GPIOClassDef.o build/GOPIFunDef.o $(ROBOT_HEADERS)
+	g++ -O2 -Wall build/GPIOClassDef.o build/GOPIFunDef.o -I/usr/include/python3.7/ tools/straight_cal.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o straight_cal.exe
 
 # wheel_lock_sim (anywhere): try the straight lock on a model of ROBU
-WHEELSIM: wheel_lock_sim.cpp wheel_lock.h
-	g++ -std=c++17 -O2 -Wall wheel_lock_sim.cpp -o wheel_lock_sim.exe
+WHEELSIM: tools/wheel_lock_sim.cpp motor/wheel_lock.h
+	g++ -std=c++17 -O2 -Wall tools/wheel_lock_sim.cpp -o wheel_lock_sim.exe
 
-# CRAZYBot (formerly AUTOBot): drives about on its own, steering around obstacles
-CRAZYBOT: CRAZYBot2.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
-	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ CRAZYBot2.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o CRAZYBot.exe
+# getball (on ROBU): find a ball with the camera and drive to it
+GETBALL: main/getball5.cpp build/GPIOClassDef.o build/GOPIFunDef.o build/vision2.o $(ROBOT_HEADERS) vision/vision.h
+	g++ build/GPIOClassDef.o build/GOPIFunDef.o build/vision2.o -I/usr/include/python3.7/ main/getball5.cpp $(CFLAGS) $(LDFLAGS) -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi -lpthread -o GETBALL.exe
 
-
-GETBALL: getball5.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o vision2.o $(ROBOT_HEADERS)
-	g++ GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o vision2.o -I/usr/include/python3.7/ getball5.cpp $(CFLAGS) $(LDFLAGS) -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi -lpthread -o GETBALL.exe
-
-
-GETSPEED: GetSpeed.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o $(ROBOT_HEADERS)
-	g++ -O2 GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ GetSpeed.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o GetSpeed.exe
-	
-#SERVOTEST: ServoTest.cpp GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o
-#	g++ GPIOClassDef.o GPIOFunDef.o GOPIFunDef.o -I/usr/include/python3.7/ ServoTest.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -lpthread -lpython3.7 -o ServoTest.exe
 
 # objects are rebuilt when a header they include changes (classes changed size before
 # without a rebuild, and old objects then disagreed with new programs)
-GPIOClassDef.o: GPIOClassDef.cpp GPIOClass.h
-	g++ -O2 -c GPIOClassDef.cpp
-GPIOFunDef.o: GPIOFunDef.cpp GPIOFun.h GPIOClass.h
-	g++ -O2 -c GPIOFunDef.cpp
-GOPIFunDef.o: GOPIFunDef.cpp $(ROBOT_HEADERS)
-	g++ -O2 -c -I/usr/include/python3.7/ GOPIFunDef.cpp
-vision1.o: vision1.cpp $(ROBOT_HEADERS) vision.h
-	g++  -c vision2.cpp -I/usr/include/python3.7/ $(CFLAGS) $(LDFLAGS) -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi
-vision2.o: vision2.cpp $(ROBOT_HEADERS) vision.h
-	g++  -c vision2.cpp -I/usr/include/python3.7/ $(CFLAGS) $(LDFLAGS) -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi
+build/GPIOClassDef.o: motor/GPIOClassDef.cpp motor/GPIOClass.h | build
+	g++ -O2 -c motor/GPIOClassDef.cpp -o $@
+build/GOPIFunDef.o: motor/GOPIFunDef.cpp $(ROBOT_HEADERS) | build
+	g++ -O2 -c -I/usr/include/python3.7/ motor/GOPIFunDef.cpp -o $@
+build/vision2.o: vision/vision2.cpp $(ROBOT_HEADERS) vision/vision.h | build
+	g++  -c vision/vision2.cpp -I/usr/include/python3.7/ $(CFLAGS) $(LDFLAGS) -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 -lwiringPi -o $@
 
 
-test: test1.cpp
-	g++ -I/usr/include/python3.7/ -o test.exe test1.cpp -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7 
+# object files go in build/, the programs (*.exe) stay here beside their run-time files
+build:
+	mkdir -p build
 
-servotest: ServoTest.cpp
-	g++ -I/usr/include/python3.7/ -o servotest.exe ServoTest.cpp -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lpython3.7
+# make clean: the object files (build/) and the programs; run-time files (wheel_cal.txt,
+# floor_cam.txt, ride_logs/, object.txt) are kept
 clean:
-	rm -f *.o *.exe
+	rm -rf build
+	rm -f *.exe
 
-SimpleGrab: SimpleGrab.cpp
-	g++  SimpleGrab.cpp -o SimpleGrab.exe $(CFLAGS) $(LDFLAGS)
-GrabVideo: GrabVideo.cpp
-	g++  GrabVideo.cpp -o GrabVideo.exe $(CFLAGS) $(LDFLAGS)
-
-# --- Video + object detection ---
-# On ROBU: make client && ./client.exe   (camera -> UDP port 2000 at the IP set in Client.cpp)
-# On Mac:  make server && ./server.exe   (receives the video, runs YOLOX detection, shows the "Live"
-#          window with boxes, writes object.txt; run it from this folder so it finds yolox_nano.onnx)
-server: comms_server.cpp UDPcomms_server.o TCPcomms.o PracticalSocket.o $(VIDEO_OBJS)
-	g++ PracticalSocket.o TCPcomms.o UDPcomms_server.o $(VIDEO_OBJS) comms_server.cpp -o server.exe $(OPENCV_FLAGS)
-client: Client.cpp PracticalSocket.o config.h
-	g++ -pthread PracticalSocket.o Client.cpp -o client.exe $(OPENCV_FLAGS)
-
-TEST_CLIENT: Client.cpp PracticalSocket.o
-	g++ -pthread PracticalSocket.o Client.cpp -o client.exe $(OPENCV_FLAGS)
-TEST_SERVER: Server.cpp PracticalSocket.o
-	g++ PracticalSocket.o Server.cpp -o video_server.exe $(OPENCV_FLAGS)
-
-data_server: data_server.cpp UDPcomms_server.o TCPcomms.o PracticalSocket.o $(VIDEO_OBJS)
-	g++ PracticalSocket.o TCPcomms.o UDPcomms_server.o $(VIDEO_OBJS) data_server.cpp -o data_server.exe $(OPENCV_FLAGS)
-
-data_client: data_client.cpp UDPcomms_client.o TCPcomms.o PracticalSocket.o
-	g++ PracticalSocket.o TCPcomms.o UDPcomms_client.o data_client.cpp -o data_client.exe $(OPENCV_FLAGS)
-
-comms_server: comms_server.cpp UDPcomms_server.o TCPcomms.o PracticalSocket.o $(VIDEO_OBJS)
-	g++ PracticalSocket.o TCPcomms.o UDPcomms_server.o $(VIDEO_OBJS) comms_server.cpp -o comms_server.exe $(OPENCV_FLAGS)
-
-comms_client: comms_client.cpp UDPcomms_client.o TCPcomms.o PracticalSocket.o
-	g++ PracticalSocket.o TCPcomms.o UDPcomms_client.o comms_client.cpp -o comms_client.exe $(OPENCV_FLAGS)
-
-UDPcomms_client.o: UDPcomms_client.cpp TCPcomms.o PracticalSocket.o
-	g++ -c PracticalSocket.o TCPcomms.o UDPcomms_client.cpp $(OPENCV_FLAGS)
-
-UDPcomms_server.o: UDPcomms_server.cpp TCPcomms.o PracticalSocket.o yolox_detector.h video_receiver.h
-	g++ -c PracticalSocket.o TCPcomms.o UDPcomms_server.cpp $(OPENCV_FLAGS)
-
-PracticalSocket: PracticalSocket.cpp
-	g++ -c PracticalSocket.o
-
-TCPComms: TCPComms.cpp
-	g++  -c TCPcomms.cpp
-
-
+# --- Video ---
+# On ROBU: make client   (RCBot3 starts client.exe when the remote asks for the camera; it streams
+#          to UDP port 2000 on the remote's computer, where rc_remote3 shows it with object detection)
+client: connectivity/Client.cpp build/PracticalSocket.o connectivity/config.h
+	g++ -pthread build/PracticalSocket.o connectivity/Client.cpp -o client.exe $(OPENCV_FLAGS)
+build/PracticalSocket.o: connectivity/PracticalSocket.cpp connectivity/PracticalSocket.h | build
+	g++ -O2 -c connectivity/PracticalSocket.cpp -o $@

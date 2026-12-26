@@ -1,0 +1,11 @@
+# ride data recorded by rc_remote3: stays on this Mac, not in git (old logs: ~/ROBU_ride_logs)
+/ride_logs/
+/floor_cam.txt
+# build outputs and caches
+*.o
+*.exe
+__pycache__/
+*.pyc
+.DS_Store
+/docs/build/
+/build/

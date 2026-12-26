@@ -1,31 +1,47 @@
-# UDP Live Image Streaming
+# ROBU
 
-This project is inspired by https://www.cs.utexas.edu/~teammco/misc/udp_video/ , where images are grabbed from camera on one machine and transfered to another machine via UDP, resulting in negligible latency.
+A Raspberry Pi robot (two driven wheels with encoders, a caster, a pan/tilt camera head and an
+ultrasonic sensor), driven from a Mac.
 
-Parameters such as stream size or quality can be adjusted in `config.h` before re-compile the program.
+## Layout
 
-## Grabbing
+| Folder | What is in it |
+|---|---|
+| `main/` | The programs: `rc_remote3.cpp` (the remote, on the Mac), `RCBot3.cpp` (on ROBU), `getball5.cpp`; the remote's obstacle avoider, settings, input (gamepad, keys) and drawing (`remote_*.h`) |
+| `motor/` | Motor driver and robot hardware: GPIO pins, motor PWM, wheel encoders, camera head servos (`servo.py`), the encoder straight lock (`wheel_lock.h`) |
+| `sensors/` | Sensor drivers: the ultrasonic distance sensor (`sonar.h`; RCBot3 and straight_cal) |
+| `vision/` | Computer vision: YOLOX object detection and its thread (`detection_worker.h`), Follow Mickey, floor vision, getball's ball finder; the models in `vision/models/` |
+| `connectivity/` | Links: ROBU's camera streamer (`Client.cpp`), the remote's video receiver, sockets, stream settings (`config.h`); the remote's link to ROBU (`robu_link.h`: starting RCBot3 over ssh, the command socket, restart and shutdown) |
+| `telemetry/` | What ROBU reports (`robu_status.h`) and recording what it does: the remote's ride recordings (`ride_log.h`) and wheel samples (`wheel_log.h`) in `ride_logs/`, and `ride_recorder.py` (records RCBot3's packets on ROBU) |
+| `tools/` | Calibration and tests: `straight_cal`, `wheel_lock_sim`, `wheel_learn.py`, `avoid_sim`, `floor_tune`, `burst_cal` |
+| `docs/` | Documentation (LaTeX) |
 
-The code grabs video stream from OpenCV's default input video device. To change input source, simply change the argument passed to `cv::VideoCapture()` accordingly.
+Everything is built from this folder with the Makefile: object files go in `build/`, and the
+programs (`*.exe`) land here,
+beside their run-time files (`wheel_cal.txt` on ROBU; `floor_cam.txt`, `ride_logs/` and
+`object.txt` on the Mac). `make clean` removes `build/` and the programs, and keeps those files.
 
-## Encoding
+## Programs
 
-To avoid latency altogether there is no video codec involved during this process. Every frame is individually encoded to `jpeg` format by OpenCV to drastically reduce the bandwidth consumption.
+| Program | Runs on | Build | What it does |
+|---|---|---|---|
+| `rc_remote3` | Mac | `make REMOTE` | The remote: keyboard or gamepad driving, ROBU's video with object detection, Follow Mickey, obstacle avoidance, floor camera, ride and wheel recordings, the straight lock. Starts RCBot3 on ROBU over ssh. |
+| `RCBot3` | ROBU | `make RCBOT3` | Takes the remote's commands: motors (ramping, watchdog, encoder straight lock), camera head, telemetry. |
+| `client` | ROBU | `make client` | Streams the camera to the remote (UDP, JPEG frames); RCBot3 starts it. |
+| `GETBALL` | ROBU | `make GETBALL` | Finds a ball with the camera and drives to it. |
 
-If passing raw image is preferred, consider changing `jpeg` to `bmp`.
+`make` builds the remote; `make ROBU` (on ROBU) builds RCBot3, client and GETBALL.
+Tools: `make STRAIGHTCAL`, `WHEELSIM`, `AVOID_SIM`, `FLOOR_TUNE`, `BURSTCAL`; `python3 tools/wheel_learn.py`.
 
-## Demo
+## Video
 
-Run the following command to see stream your camera through localhost: (`CMake` and `OpenCV` required)
-```
-git clone https://github.com/chenxiaoqino/udp-image-streaming.git
-cd udp-image-streaming/
-cmake . && make
-./server 10000 &
-./client 127.0.0.1 10000
-```
-
-You should see two windows, one with the original grabbed image (before encoding) and one with received live-stream image (after encoding/decoding).
+Frames are grabbed on ROBU and each one is sent as a JPEG over UDP, with no video codec, so the
+latency stays low. Stream size and quality are set in `connectivity/config.h`.
 
 ## Acknowledgement and Copyright
-This project is built upon various open-sourced libraries, like [Practical C++ Sockets](http://cs.ecs.baylor.edu/~donahoo/practical/CSockets/practical/) and [OpenCV 3](http://opencv.org/) ; please refer to their original license accordingly (GPL/BSD). Code of this project is puslished under MIT License.
+
+The video streaming started from https://www.cs.utexas.edu/~teammco/misc/udp_video/ (via
+chenxiaoqino/udp-image-streaming). It is built on open-source libraries such as
+[Practical C++ Sockets](http://cs.ecs.baylor.edu/~donahoo/practical/CSockets/practical/) and
+[OpenCV](http://opencv.org/); please refer to their original licenses (GPL/BSD). That streaming
+code was published under the MIT License.
