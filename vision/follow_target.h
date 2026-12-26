@@ -161,6 +161,9 @@ struct FollowTarget {
     // taken as tilt 90 (the camera looks a little higher: this errs toward believing a box)
     double max_height_cm = 0;
     static constexpr double CAMERA_HEIGHT_CM = 3.6;
+    // with max_height_cm set (Find Mickey), a far box must also look like the doll: this sure, and
+    // taller than wide (it is 1.7 x; a rock on a shelf, magnified, was square at 0.53)
+    static constexpr double STRICT_FAR_CM = 150, STRICT_MIN_SCORE = 0.6, STRICT_MIN_ASPECT = 1.25;
 
     void toggle(unsigned now) {
         on = !on;
@@ -228,8 +231,11 @@ struct FollowTarget {
             double cx = d.box.x + d.box.width / 2.0, cy = d.box.y + d.box.height / 2.0;
             if (max_height_cm > 0) {
                 double up = 90 - (ht + std::atan((cy - frame_h / 2.0) / f) * 180 / M_PI);   // degrees above level
-                double dd = up > 0 ? size_distance(d.box, frame_w, frame_h, f) : -1;
-                if (dd > 0 && CAMERA_HEIGHT_CM + dd * std::tan(std::min(up, 80.0) * M_PI / 180) > max_height_cm) continue;
+                double dd = size_distance(d.box, frame_w, frame_h, f);
+                if (dd > 0 && up > 0 && CAMERA_HEIGHT_CM + dd * std::tan(std::min(up, 80.0) * M_PI / 180) > max_height_cm) continue;
+                bool cut = d.box.x <= 2 || d.box.y <= 2 || d.box.x + d.box.width >= frame_w - 2 || d.box.y + d.box.height >= frame_h - 2;
+                if (dd > STRICT_FAR_CM && !cut &&
+                    (d.score < STRICT_MIN_SCORE || d.box.height < STRICT_MIN_ASPECT * d.box.width)) continue;
             }
             double miss = std::hypot(cx - xp, cy - yp);
             if (!fresh && d.score < MIN_SCORE) continue;

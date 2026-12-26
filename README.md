@@ -25,7 +25,7 @@ beside their run-time files (`wheel_cal.txt` on ROBU; `floor_cam.txt`, `ride_log
 
 | Program | Runs on | Build | What it does |
 |---|---|---|---|
-| `rc_remote3` | Mac | `make REMOTE` | The remote: keyboard or gamepad driving, ROBU's video with object detection, Follow Mickey (LB), Find Mickey (LT / n: ROBU searches the room and drives up to the doll, avoiding obstacles), floor camera (RB), obstacle avoidance (RT / o), each shown on the panel, ride and wheel recordings, the straight lock. Starts RCBot3 on ROBU over ssh. Gamepad Start: restart ROBU; Start twice: close ROBU's programs, shut it down and close the remote. |
+| `rc_remote3` | Mac | `make REMOTE` | The remote: keyboard or gamepad driving, ROBU's video with object detection, Follow Mickey (LB), Find Mickey (LT / n: ROBU searches the room and drives up to the doll, avoiding obstacles), floor camera (RB), obstacle avoidance (RT / o), each shown on the panel (dark theme; X cycles it: the essentials, plus system info, hidden), ride and wheel recordings, the straight lock. Starts RCBot3 on ROBU over ssh. Gamepad Start: restart ROBU; Start twice: close ROBU's programs, shut it down and close the remote. |
 | `RCBot3` | ROBU | `make RCBOT3` | Takes the remote's commands: motors (ramping, watchdog, encoder straight lock), camera head, telemetry. |
 | `client` | ROBU | `make client` | Streams the camera to the remote (UDP, JPEG frames); RCBot3 starts it. |
 | `GETBALL` | ROBU | `make GETBALL` | Finds a ball with the camera and drives to it. |

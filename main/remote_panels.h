@@ -70,108 +70,208 @@ static void draw_hud(Canvas& c, int w, bool link, int dir, int pwm_l, int pwm_r,
 // each gamepad mode, for its chip on the panel: 0 off, 1 asked for (starting), 2 on
 struct PanelModes { int follow = 0, find = 0, floor = 0, avoid = 0; };
 
-// Labels for the control panel's bars, over them (transparent BGRA)
-// mode (who drives): 0 remote control, 1 obstacle avoidance asked for (starting), 2 obstacle
-// avoidance, 3 Find Mickey asked for (starting), 4 Find Mickey
-static void draw_panel_text(Canvas& c, const std::string& speed, const std::string& balance,
-                            const std::string& obstacle, int pan, int tilt, bool gamepad, bool link,
-                            int mode, const PanelModes& pm) {
-    // who drives: a badge between the gamepad light and the Help button
-    static const char* mode_text[5] = {"RC MODE", "STARTING AVOIDANCE...", "OBSTACLE AVOIDANCE",
+// what the control panel shows
+struct PanelState {
+    std::string speed_text, balance_text, obstacle_text;
+    int speed = 500, drive_speed = 0, balance = 0, pan = 90, tilt = 90;
+    int dir = 0;            // the direction shown: what the controls ask for, or what ROBU does on its own
+    int cam = 0;            // the camera: 0 off, 1 streaming, 2 not running on ROBU, 3 asked for (no link)
+    int mode = 0;           // who drives: 0 remote control, 1/2 obstacle avoidance starting/on, 3/4 Find Mickey
+    bool stick = false;     // the stick drives (drive_speed of speed)
+    bool gamepad = false, link = false;
+    bool self = false;      // ROBU drives itself (obstacle avoidance on ROBU)
+    double dist = -1;       // obstacle, cm (-1 none)
+    PanelModes pm;
+};
+
+// a dark pill with a coloured dot and a label; returns its width
+static double status_pill(Canvas& c, double x, double y, const char* label, const cv::Scalar& dot) {
+    double w = 26 + c.width(label, 10, true);
+    c.rrect(x, y, w, 22, 11, CARD, CARD_EDGE);
+    c.circle(x + 12, y + 11, 3.5, dot);
+    c.text(label, x + 20, y + 15, 10, INK, true);
+    return w;
+}
+
+// a rounded bar: track, then a share frac of it filled
+static void pill_bar(Canvas& c, double x, double y, double w, double h, double frac, const cv::Scalar& col) {
+    c.rrect(x, y, w, h, h / 2, TRACK);
+    frac = std::max(0.0, std::min(1.0, frac));
+    if (frac > 0) c.rrect_grad(x, y, std::max(h, w * frac), h, h / 2, mix(col, BG, 0.35), col);
+}
+
+// The control panel (BGR, PANEL_W x WHEELS_Y): status, who drives, the four modes, the drive pad
+// and the telemetry; the Help button at HELP_BTN_*
+static void draw_panel(Canvas& c, const PanelState& s) {
+    const cv::Scalar white(255, 255, 255);
+    c.m.setTo(BG);
+    // header: name, link, gamepad, Help
+    c.text("ROBU", 18, 31, 19, INK, true);
+    double x = 26 + c.width("ROBU", 19, true);
+    x += status_pill(c, x, 13, s.link ? "LINKED" : "NO LINK", s.link ? GREEN : RED) + 6;
+    status_pill(c, x, 13, s.gamepad ? "GAMEPAD" : "NO GAMEPAD", s.gamepad ? BLUE : FAINT);
+    c.rrect_grad(HELP_BTN_X, HELP_BTN_Y, HELP_BTN_W, HELP_BTN_H, HELP_BTN_H / 2.0, mix(BLUE, BG, 0.25), BLUE);
+    c.text("Help", HELP_BTN_X + (HELP_BTN_W - c.width("Help", 12, true)) / 2, HELP_BTN_Y + 16, 12, white, true);
+
+    // who drives: a wide badge
+    static const char* mode_text[5] = {"REMOTE CONTROL", "STARTING AVOIDANCE...", "OBSTACLE AVOIDANCE",
                                        "STARTING FIND MICKEY...", "FINDING MICKEY"};
-    // each mode's colour (BGRA), its pale form while starting
-    const cv::Scalar blue(214, 126, 28, 255), purple(191, 44, 123, 255), purple_pale(220, 150, 190, 255),
-        orange(20, 120, 230, 255), orange_pale(130, 185, 245, 255), teal(140, 140, 20, 255),
-        green(62, 138, 43, 255);
-    mode = mode < 0 || mode > 4 ? 0 : mode;
-    const cv::Scalar mode_bg[5] = {blue, purple_pale, purple, orange_pale, orange};
-    c.rect(130, 273, 220, 22, mode_bg[mode]);
-    c.text(mode_text[mode], 240 - c.width(mode_text[mode], 12, true) / 2, 288.5, 12,
-           cv::Scalar(255, 255, 255, 255), true);
-    // the four modes, one chip each with its gamepad button: lit while on, pale while starting
-    struct Chip { const char* button; const char* name; int state; cv::Scalar on, pale; };
-    const Chip chips[4] = {{"LB", "Follow Mickey", pm.follow, teal, teal},
-                           {"LT", "Find Mickey", pm.find, orange, orange_pale},
-                           {"RB", "Floor camera", pm.floor, green, green},
-                           {"RT", "Avoid obstacles", pm.avoid, purple, purple_pale}};
-    const double gap = 6, x0 = 16, cw = (PANEL_W - 2 * x0 - 3 * gap) / 4;
-    double size = 11;   // one size for all, the largest that fits each chip
-    for (const Chip& ch : chips)
-        while (size > 8 && c.width(ch.button, 10, true) + 5 + c.width(ch.name, size) > cw - 10) size -= 0.5;
+    int mode = s.mode < 0 || s.mode > 4 ? 0 : s.mode;
+    const cv::Scalar mode_col[5] = {BLUE, mix(PURPLE, CARD, 0.5), PURPLE, mix(ORANGE, CARD, 0.5), ORANGE};
+    const double bx = 16, by = 46, bw = PANEL_W - 32, bh = 32;
+    c.rrect_grad(bx, by, bw, bh, 11, mode_col[mode], mix(mode_col[mode], BG, 0.55));
+    c.circle(bx + 18, by + bh / 2, 4, white);
+    c.text(mode_text[mode], bx + 32, by + 21, 13, white, true);
+    c.text_right("MODE", bx + bw - 14, by + 20, 9, mix(white, mode_col[mode], 0.35), true);
+
+    // the four modes, each with its gamepad button as a key cap: lit while on, dim while starting
+    struct Chip { const char* button; const char* name; int state; cv::Scalar col; };
+    const Chip chips[4] = {{"LB", "Follow Mickey", s.pm.follow, TEAL},
+                           {"LT", "Find Mickey", s.pm.find, ORANGE},
+                           {"RB", "Floor camera", s.pm.floor, GREEN},
+                           {"RT", "Avoid obstacles", s.pm.avoid, PURPLE}};
+    const double gap = 6, cx0 = 16, cy = 86, ch = 30, cw = (PANEL_W - 2 * cx0 - 3 * gap) / 4;
+    double size = 10.5;   // one size for all, the largest that fits each chip
+    for (const Chip& k : chips)
+        while (size > 8 && 30 + c.width(k.name, size) > cw - 8) size -= 0.5;
     for (int i = 0; i < 4; i++) {
-        const Chip& ch = chips[i];
-        double x = x0 + i * (cw + gap);
-        bool lit = ch.state > 0;
-        c.rect(x, MODES_Y, cw, MODES_H, lit ? (ch.state == 2 ? ch.on : ch.pale) : cv::Scalar(230, 226, 222, 255));
-        cv::Scalar ink = lit ? cv::Scalar(255, 255, 255, 255) : with_alpha(FAINT, 255);
-        double bw = c.width(ch.button, 10, true) + 5;
-        double tx = x + (cw - bw - c.width(ch.name, size)) / 2;
-        c.text(ch.button, tx, MODES_Y + 15, 10, ink, true);
-        c.text(ch.name, tx + bw, MODES_Y + 15, size, ink);
+        const Chip& k = chips[i];
+        double cx = cx0 + i * (cw + gap);
+        bool lit = k.state > 0;
+        if (k.state == 2) c.rrect_grad(cx, cy, cw, ch, 9, k.col, mix(k.col, BG, 0.45));
+        else if (k.state == 1) c.rrect(cx, cy, cw, ch, 9, mix(k.col, CARD, 0.6), mix(k.col, CARD, 0.3));
+        else c.rrect(cx, cy, cw, ch, 9, CARD, CARD_EDGE);
+        double tw = 26 + c.width(k.name, size), tx = cx + (cw - tw) / 2;
+        c.rrect(tx, cy + 7, 22, 16, 5, lit ? mix(k.col, white, 0.3) : TRACK);   // the key cap
+        c.text(k.button, tx + 11 - c.width(k.button, 8.5, true) / 2, cy + 19, 8.5, lit ? mix(k.col, BG, 0.6) : FAINT, true);
+        c.text(k.name, tx + 26, cy + 20, size, lit ? white : FAINT, k.state == 2);
     }
-    c.text("Speed", 240, 22, 13, with_alpha(INK, 255), true);
-    c.text_right(speed, 430, 22, 13, with_alpha(INK, 255));
-    c.text("Wheel balance", 240, 62, 13, with_alpha(INK, 255), true);
-    c.text_right(balance, 430, 62, 13, with_alpha(INK, 255));
-    c.text("Obstacle", 240, 102, 13, with_alpha(INK, 255), true);
-    c.text_right(obstacle, 430, 102, 13, with_alpha(INK, 255));
-    c.text("Camera", 240, 142, 13, with_alpha(INK, 255), true);
-    c.text_right("pan " + std::to_string(pan) + "   tilt " + std::to_string(tilt) +
-                 (tilt >= (int)CAMERA_TILT_DOWN_MAX ? " (lowest)" : ""), 430, 142, 12, with_alpha(FAINT, 255));
-    int level_y = 150 + 5 + (int)lround(90 * 110 / CAMERA_TILT_DOWN_MAX);
-    c.text("level", 244, level_y - 3, 10, with_alpha(FAINT, 255));
-    c.text("lowest " + std::to_string((int)CAMERA_TILT_DOWN_MAX), 244, 264, 10, with_alpha(FAINT, 255));
-    c.text(gamepad ? "gamepad" : "no gamepad", 36, 286, 12, with_alpha(FAINT, 255));
-    c.text(link ? "ROBU" : "no link", 92 + 18 - c.width(link ? "ROBU" : "no link", 11) / 2, 180, 11,
-           with_alpha(FAINT, 255));
+
+    // drive card: the pad (orange: the direction), its centre the link (green, red none, purple ROBU itself)
+    const double top = 126, bot = WHEELS_Y - 10;
+    c.rrect(16, top, 176, bot - top, 12, CARD, CARD_EDGE);
+    c.text("DRIVE", 30, top + 20, 9.5, FAINT, true);
+    const char* dn = DIR_NAME[s.dir >= 0 && s.dir <= 4 ? s.dir : 0];
+    c.text_right(s.self ? (std::string("AUTO ") + dn) : dn, 178, top + 20, 9.5, s.dir ? ORANGE : FAINT, true);
+    double px = 104, py = (top + 28 + bot) / 2 + 2, R = std::min(68.0, (bot - top - 40) / 2);
+    c.circle(px, py, R, WELL);
+    c.ring(px, py, R, 1, CARD_EDGE);
+    auto arrow = [&](int d, double ang) {   // ang: the direction it points (radians, 0 = right, y down)
+        double ca = std::cos(ang), sa = std::sin(ang), r0 = R * 0.42, r1 = R * 0.86, hw = R * 0.32;
+        bool on = s.dir == d;
+        cv::Scalar col = on ? ORANGE : TRACK;
+        c.poly({{px + ca * r1, py + sa * r1}, {px + ca * r0 - sa * hw, py + sa * r0 + ca * hw},
+                {px + ca * r0 + sa * hw, py + sa * r0 - ca * hw}}, col);
+    };
+    arrow(1, -M_PI / 2);
+    arrow(4, M_PI / 2);
+    arrow(2, M_PI);
+    arrow(3, 0);
+    cv::Scalar lc = !s.link ? RED : s.self ? PURPLE : GREEN;
+    c.circle(px, py, R * 0.24, mix(lc, WELL, 0.75));
+    c.ring(px, py, R * 0.24, 2.5, lc);
+    c.circle(px, py, R * 0.09, lc);
+
+    // telemetry card
+    const double tx0 = 202, tw = PANEL_W - 16 - tx0, lx = tx0 + 14, rx = tx0 + tw - 14, bwid = rx - lx;
+    c.rrect(tx0, top, tw, bot - top, 12, CARD, CARD_EDGE);
+    auto label = [&](double y, const char* name, const std::string& value) {
+        c.text(name, lx, y, 10.5, FAINT);
+        c.text_right(value, rx, y, 12, INK, true);
+    };
+    double y = top + 22;
+    label(y, "Speed", s.speed_text);
+    double sf = (s.speed - SPEED_MIN) / (double)(SPEED_MAX - SPEED_MIN);
+    if (s.stick) {   // the set speed dim, the stick's over it
+        pill_bar(c, lx, y + 7, bwid, 7, sf, mix(BLUE, TRACK, 0.6));
+        double df = (std::min(s.drive_speed, SPEED_MAX) - SPEED_MIN) / (double)(SPEED_MAX - SPEED_MIN);
+        if (df > 0) c.rrect_grad(lx, y + 7, std::max(7.0, bwid * df), 7, 3.5, mix(BLUE, BG, 0.35), BLUE);
+    } else {
+        pill_bar(c, lx, y + 7, bwid, 7, std::max(0.03, sf), BLUE);
+    }
+    y += 34;
+    label(y, "Wheel balance", s.balance_text);
+    {   // from the middle: left of it the left wheel faster
+        double mid = lx + bwid / 2, bwh = std::abs(s.balance) * (bwid / 2) / MAX_BALANCE;
+        c.rrect(lx, y + 7, bwid, 7, 3.5, TRACK);
+        if (s.balance > 0) c.rrect_grad(mid - bwh, y + 7, bwh, 7, 3.5, ORANGE, mix(ORANGE, BG, 0.35));
+        if (s.balance < 0) c.rrect_grad(mid, y + 7, bwh, 7, 3.5, mix(AMBER, BG, 0.35), AMBER);
+        c.rrect(mid - 1, y + 4, 2, 13, 1, FAINT);
+    }
+    y += 34;
+    label(y, "Obstacle", s.obstacle_text);
+    {
+        bool known = s.link && s.dist >= 0;
+        cv::Scalar oc = !known ? TRACK : s.dist < 25 ? RED : s.dist < 50 ? AMBER : GREEN;
+        pill_bar(c, lx, y + 7, bwid, 7, known ? std::max(0.03, s.dist / 200.0) : 0, oc);
+    }
+    y += 34;
+    // camera: its light and angles, and a small map of where it looks (pan across, tilt down to its lowest)
+    {
+        cv::Scalar cl = s.cam == 1 ? GREEN : s.cam == 2 ? AMBER : s.cam == 3 ? FAINT : TRACK;
+        const char* ct = s.cam == 1 ? "streaming" : s.cam == 2 ? "not running" : s.cam == 3 ? "asked for" : "off";
+        c.text("Camera", lx, y, 10.5, FAINT);
+        c.circle(lx + 4, y + 13, 3.5, cl);
+        c.text(ct, lx + 12, y + 17, 10, s.cam == 1 ? INK : FAINT);
+        c.text("pan " + std::to_string(s.pan), lx, y + 35, 10, INK);
+        c.text("tilt " + std::to_string(s.tilt) + (s.tilt >= (int)CAMERA_TILT_DOWN_MAX ? " low" : ""), lx, y + 50, 10, INK);
+        double mw = 104, mx = rx - mw, my = y - 10, mh = bot - 12 - my;
+        c.rrect(mx, my, mw, mh, 8, WELL, CARD_EDGE);
+        double ly = my + 6 + 90 / CAMERA_TILT_DOWN_MAX * (mh - 12);   // level
+        for (double dx = mx + 6; dx < mx + mw - 6; dx += 6) c.line(dx, ly, std::min(dx + 3, mx + mw - 6), ly, TRACK);
+        c.line(mx + mw / 2, my + 4, mx + mw / 2, my + mh - 4, TRACK);
+        double dx = mx + 7 + (180 - s.pan) / 180.0 * (mw - 14);
+        double dy = my + 7 + std::min((double)s.tilt, CAMERA_TILT_DOWN_MAX) / CAMERA_TILT_DOWN_MAX * (mh - 14);
+        c.circle(dx, dy, 6, mix(PURPLE, WELL, 0.6));
+        c.circle(dx, dy, 3.5, PURPLE);
+    }
 }
 
 // Wheel speeds below the controls, when the camera is off (BGR)
 static void draw_wheels(Canvas& c, bool link, double wl, double wr, double scale) {
-    c.m.setTo(cv::Scalar(250, 249, 248));
+    c.m.setTo(BG);
+    c.rrect(16, 0, PANEL_W - 32, WHEELS_H - 8, 12, CARD, CARD_EDGE);
     const char* names[2] = {"Left wheel", "Right wheel"};
     double v[2] = {wl, wr};
     for (int i = 0; i < 2; i++) {
-        double y = 8 + i * 26;
+        double y = 9 + i * 19;
         bool known = link && v[i] >= 0;
-        c.text(names[i], 20, y + 12, 13, INK, true);
-        c.rect(120, y + 1, 260, 14, TRACK);
-        if (known && v[i] > 0) c.rect(120, y + 1, std::max(2.0, std::min(260.0, v[i] / scale * 260)), 14, BLUE);
+        c.text(names[i], 30, y + 9, 10.5, FAINT);
+        pill_bar(c, 118, y + 2, 262, 7, known && v[i] > 0 ? std::max(0.02, v[i] / scale) : 0, BLUE);
         char t[16];
         snprintf(t, sizeof(t), known ? "%.1f" : "--", v[i]);
-        c.text(t, 390, y + 13, 14, INK);
+        c.text_right(t, PANEL_W - 30, y + 10, 11, INK, true);
     }
 }
 
 // System panel (BGR): ROBU's Pi, the link, the sensors
 static void draw_stats(Canvas& c, bool have, const SysInfo& s, const Health& h, bool link) {
-    c.m.setTo(cv::Scalar(250, 249, 248));
-    const double LX = 20, VX = 82, BW = 158, BV = VX + BW + 10;
-    c.line(16, 1, PANEL_W - 16, 1, TRACK);
-    c.text("ROBU's Pi", LX, 21, 14, INK, true);
-    c.text_right("x / X hides", PANEL_W - 20, 21, 11, FAINT);
+    c.m.setTo(BG);
+    const double LX = 30, VX = 92, BW = 132, BV = VX + BW + 10;
+    c.rrect(16, 2, PANEL_W - 32, STATS_H - 10, 12, CARD, CARD_EDGE);
+    c.text("ROBU's Pi", LX, 23, 14, INK, true);
+    c.text_right("X: hide the panel", PANEL_W - 30, 23, 10, FAINT);
     char t[160];
     auto bar = [&](double y, const char* name, double frac, const cv::Scalar& col, const std::string& value) {
-        c.text(name, LX, y + 10, 12, INK);
-        c.rect(VX, y + 1, BW, 10, TRACK);
-        c.rect(VX, y + 1, std::max(2.0, BW * std::min(1.0, std::max(0.0, frac))), 10, col);
-        c.text(value, BV, y + 10, 12, INK);
+        c.text(name, LX, y + 10, 11, FAINT);
+        pill_bar(c, VX, y + 3, BW, 7, std::max(0.03, frac), col);
+        c.text(value, BV, y + 10, 11, INK);
     };
     auto row = [&](double y, const char* name, const std::string& value, const cv::Scalar& col = INK,
                    bool bold = false) {
-        c.text(name, LX, y, 12, INK);
-        c.text(value, VX, y, 12, col, bold);
+        c.text(name, LX, y, 11, FAINT);
+        c.text(value, VX, y, 11, col, bold);
     };
     auto section = [&](double y, const char* name) {
-        c.line(LX, y - 13, PANEL_W - 20, y - 13, TRACK);
-        c.text(name, LX, y, 13, INK, true);
+        c.line(LX, y - 13, PANEL_W - 30, y - 13, CARD_EDGE);
+        c.text(name, LX, y, 12, INK, true);
     };
     if (!have) {
         c.text("No system info from ROBU (no link, or RCBot3 needs restarting)", LX, 52, 12, FAINT);
         return;
     }
     snprintf(t, sizeof(t), "up %d min", (int)(s.uptime / 60));
-    c.text(t, LX + 6 + c.width("ROBU's Pi", 14, true), 21, 11, FAINT);
+    c.text(t, LX + 8 + c.width("ROBU's Pi", 14, true), 23, 10, FAINT);
 
     // the Pi
     snprintf(t, sizeof(t), "%.0f %%    load %.2f", s.cpu, s.load1);
@@ -222,9 +322,9 @@ static void draw_stats(Canvas& c, bool have, const SysInfo& s, const Health& h, 
                     (h.down_expected && h.down_rx < 0.9 * h.down_expected);
     row(202, "Delay", delay + "     " + lost, bad_link ? RED : INK);
     if (s.has_net) {
-        c.text("IP", LX, 219, 12, INK);
-        c.text(s.ip, VX, 219, 12, INK, true);
-        if (!s.ssid.empty()) c.text("on " + s.ssid, VX + 10 + c.width(s.ip, 12, true), 219, 12, FAINT);
+        c.text("IP", LX, 219, 11, FAINT);
+        c.text(s.ip, VX, 219, 11, INK, true);
+        if (!s.ssid.empty()) c.text("on " + s.ssid, VX + 10 + c.width(s.ip, 11, true), 219, 11, FAINT);
     } else {
         row(219, "IP", "--", FAINT);
     }
@@ -244,7 +344,7 @@ static void draw_stats(Canvas& c, bool have, const SysInfo& s, const Health& h, 
         if (h.stalled) {
             row(283, "Wheels", w, INK);
             std::string st = h.stalled == 3 ? "BOTH STALLED" : h.stalled == 1 ? "LEFT STALLED" : "RIGHT STALLED";
-            c.text(st, VX + c.width(w, 12) + 14, 283, 12, RED, true);
+            c.text(st, VX + c.width(w, 11) + 14, 283, 11, RED, true);
         } else {
             snprintf(t, sizeof(t), "    (%ld / %ld edges)", h.edges_l, h.edges_r);
             row(283, "Wheels", w + t);
@@ -277,7 +377,7 @@ static const Binding BINDINGS[] = {
     {"Centre camera",        "Space, M",         "Left stick click"},
     {"Camera on / off",      "C",                "Y"},
     {"Overlays (cycle)",     "V",                "B"},
-    {"System panel",         "X",                "X"},
+    {"Panel: + system, hide", "X (cycles)",     "X (cycles)"},
     {"Help",                 "H, Help button",   "A"},
     {"Restart ROBU",         "F1",               "Start"},
     {"Shut down ROBU, quit", "F1 x2, F2 x2",     "Start twice"},

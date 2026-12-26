@@ -22,7 +22,10 @@
 //   up / down arrow    speed +/-25 (300-500)        1-6  speed gears 380 410 440 460 480 500
 //   left / right arrow wheel balance: left / right wheel +5 PWM per press (up to 40 presses)
 //   q                  reset wheel balance
-//   x                  system panel on / off (ROBU's Pi: CPU, RAM, temperature, power)
+//   x                  the panel, in three steps: the essentials (status, who drives, the four
+//                      modes, the drive pad, the telemetry), then also the system panel (ROBU's Pi:
+//                      CPU, RAM, temperature, power, the link, the sensors), then hidden (the video
+//                      alone; with the camera off the essentials stay)
 //   h                  help: every key and gamepad binding (or click the Help button);
 //                      h, Esc or a click closes it
 //   i k j l            camera up / down / left / right while held, space (or m) centre
@@ -56,7 +59,7 @@
 //   left stick         camera pan and tilt, faster the further it is pushed; click it to centre
 //   D-pad up / down    set speed +/-25 (hold to repeat)
 //   D-pad left / right wheel balance, as the left / right arrows (hold to repeat)
-//   X                  system panel on / off, as x
+//   X                  the panel's three steps, as x
 //   right stick click  reset wheel balance (and the wheel speed bars' scale), as q;
 //                      double press: straight lock on / off (ROBU holds its heading on the
 //                      encoders driving straight ahead or back, wheel_lock.h), as g
@@ -93,7 +96,7 @@
 // units; the bars' full scale grows to the fastest speed seen. With the camera on they are
 // drawn over the bottom of the video in a translucent band, with ROBU's direction, the PWM
 // of each wheel and the obstacle distance; with it off, below the controls.
-// System panel (x / gamepad X), below the controls, from RCBot3's ROBU3S and ROBU3H packets
+// System panel (x / gamepad X: the second of the panel's three steps), below the controls, from RCBot3's ROBU3S and ROBU3H packets
 // once a second and what the remote measures itself:
 //   ROBU's Pi: CPU use and load, the clock the firmware really runs (it halves it on
 //     under-voltage) and core voltage, RAM, SD card space, temperature, power
@@ -208,7 +211,8 @@ int main(int argc, char** argv) {
     int ox = 0, win_w = PANEL_W, win_h = PANEL_H;   // the control panel sits right of the video
     int vid_w = VIDEO_W, vid_h = VIDEO_H;            // the video's size in the window (see below)
     bool video_waiting = true;                       // no frame since the camera came on
-    bool stats_on = false;            // system panel below the controls (x / gamepad X)
+    int panel_mode = 1;               // the panel (x / gamepad X cycles): 1 the essentials, 2 and the
+                                      // system info below them, 0 hidden (the video alone)
     SDL_Window* win = nullptr;
     SDL_Renderer* ren = nullptr;
     SDL_Texture* tex = nullptr;
@@ -226,13 +230,15 @@ int main(int argc, char** argv) {
     // window size: video left of the panel when it is shown here
     // panel: the controls, then (camera off) the wheel speeds, then the system panel if on;
     // with the camera on, the wheel speeds and telemetry are drawn over the video instead
+    // hidden only beside the video: with the camera off the essentials stay (nothing else to show)
+    auto panel_shown = [&] { return panel_mode > 0 || !show_video; };
     auto panel_h = [&] {
-        return WHEELS_Y + (show_video ? 0 : WHEELS_H) + (stats_on ? STATS_H : 0);
+        return WHEELS_Y + (show_video ? 0 : WHEELS_H) + (panel_mode == 2 ? STATS_H : 0);
     };
     auto layout = [&] {
         ox = show_video ? vid_w : 0;
-        win_w = ox + PANEL_W;
-        win_h = show_video ? std::max(vid_h, panel_h()) : panel_h();
+        win_w = ox + (panel_shown() ? PANEL_W : 0);
+        win_h = !show_video ? panel_h() : panel_shown() ? std::max(vid_h, panel_h()) : vid_h;
         if (show_video) video_waiting = true;
         if (!win) return;
         SDL_SetWindowSize(win, win_w, win_h);
@@ -348,10 +354,10 @@ int main(int argc, char** argv) {
     printf("  up/down speed +/-25, 1-6 speed gears, left/right wheel balance, q reset balance\n");
     printf("  hold i k j l to move the camera, space centre,\n  c camera on/off, v overlays (objects / floor edges / both / none), f floor camera on/off\n");
     printf("  r ride recording on/off (saved on this computer, in %s/ride_logs)\n", dir.c_str());
-    printf("  x system panel on/off, h help (or click Help), o obstacle avoidance on/off, n Find Mickey on/off\n");
+    printf("  x panel (essentials, + system info, hidden), h help (or click Help), o obstacle avoidance on/off, n Find Mickey on/off\n");
     printf("Gamepad (works with the window in the background too):\n");
     printf("  right stick drive (push further = faster, up to the set speed),\n  left stick camera (click: centre)\n");
-    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance (double press: straight lock), X system panel on/off,\n  Y camera on/off, B overlays, Back = Esc,\n  LB Follow Mickey on/off, LT (key n) Find Mickey on/off (ROBU drives to the doll),\n  RB floor camera on/off, RT (key o) obstacle avoidance on/off\n");
+    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance (double press: straight lock), X panel (essentials, + system info, hidden),\n  Y camera on/off, B overlays, Back = Esc,\n  LB Follow Mickey on/off, LT (key n) Find Mickey on/off (ROBU drives to the doll),\n  RB floor camera on/off, RT (key o) obstacle avoidance on/off\n");
     printf("F1 or gamepad Start: restart ROBU (its programs closed, reboot, then reconnect)\n");
     printf("F1 or Start twice, or F2 twice: close ROBU's programs, shut ROBU down, close the remote\n");
     printf("Gamepad A: help\n");
@@ -577,7 +583,7 @@ int main(int argc, char** argv) {
     Uint32 cam_window = 0;
     uint64_t skipped_before = 0;
     // text and bars, drawn with OpenCV, redrawn only when they change (see CachedTexture)
-    CachedTexture hud_t, stats_t, help_t, help_btn_t, wheels_t, panel_t, info_t, waiting_t;
+    CachedTexture hud_t, stats_t, help_t, wheels_t, panel_t, info_t, waiting_t;
     std::vector<Detection> video_found;       // the shown frame's detections, in frame pixels
     cv::Rect zoom_shown;                      // Follow Mickey's magnified look at it (empty: none)
     FloorResult floor_res;                    // the shown frame's floor boundary
@@ -590,9 +596,10 @@ int main(int argc, char** argv) {
     std::string video_info;
     Uint32 start_pending = 0;                 // Start / F1 pressed once: restart, unless pressed again soon
     bool exit_after_off = false;              // close the remote once ROBU is shut down
-    auto toggle_stats = [&] {
-        stats_on = !stats_on;
-        printf("System panel %s\n", stats_on ? "on" : "off");
+    auto cycle_panel = [&] {   // the essentials, then with the system info, then hidden
+        panel_mode = (panel_mode + 1) % 3;
+        printf("Panel: %s\n", panel_mode == 1 ? "the essentials" : panel_mode == 2 ? "the essentials and system info"
+                              : show_video ? "hidden (X: show)" : "hidden beside the video (the camera is off: the essentials stay)");
         fflush(stdout);
         layout();
     };
@@ -742,7 +749,7 @@ int main(int argc, char** argv) {
                     dpad(b);
                     dpad_button = b;
                     dpad_next = SDL_GetTicks() + DPAD_REPEAT_DELAY_MS;
-                } else if (b == SDL_CONTROLLER_BUTTON_X) toggle_stats();
+                } else if (b == SDL_CONTROLLER_BUTTON_X) cycle_panel();
                 else if (b == SDL_CONTROLLER_BUTTON_RIGHTSTICK) {
                     balance = 0;   // a click resets the balance; a second one soon after toggles the lock
                     wheel_scale = WHEEL_SCALE_MIN;
@@ -778,7 +785,7 @@ int main(int argc, char** argv) {
                 int mx = e.button.x, my = e.button.y;
                 int bx = ox + HELP_BTN_X, by = HELP_BTN_Y;
                 if (help_shown) help_shown = false;   // a click anywhere closes help
-                else if (mx >= bx && mx < bx + HELP_BTN_W && my >= by && my < by + HELP_BTN_H) help_shown = true;
+                else if (panel_shown() && mx >= bx && mx < bx + HELP_BTN_W && my >= by && my < by + HELP_BTN_H) help_shown = true;
             } else if (e.type == SDL_QUIT) running = false;
             else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_EXPOSED) exposed = true;
             else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
@@ -815,7 +822,7 @@ int main(int argc, char** argv) {
                     else { quit_robu = true; running = false; }
                 }
                 else if (k == SDLK_h) help_shown = !help_shown;
-                else if (k == SDLK_x) toggle_stats();
+                else if (k == SDLK_x) cycle_panel();
                 else if (k == SDLK_o && !repeat) toggle_auto("o");
                 else if (k == SDLK_f && !repeat) toggle_floor();
                 else if (k == SDLK_r && !repeat) toggle_recording();
@@ -1345,7 +1352,7 @@ int main(int argc, char** argv) {
         char shown_now[320];
         snprintf(shown_now, sizeof(shown_now), "%u %d %d %d %d %d %d %d %d %x %d %d "
                  "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
-                 stats_on ? stats_version : 0u, (int)help_shown, (int)stats_on, (int)sys_ok, (int)lround(sys.cpu), (int)sys.ram_used,
+                 panel_mode == 2 ? stats_version : 0u, (int)help_shown, panel_mode, (int)sys_ok, (int)lround(sys.cpu), (int)sys.ram_used,
                  (int)lround(sys.temp * 10), sys.wifi_dbm, (int)(sys.uptime / 60), sys.throttled,
                  restarting ? (int)restart->state : robu_off ? 99 : 0,
                  restart_armed ? (armed_shutdown ? 2 : 1) : start_pending ? 3 : 0,
@@ -1353,8 +1360,9 @@ int main(int argc, char** argv) {
                  link ? (int)robu_dist : -2, robu_dir, robu_left, robu_right, ipan, itilt,
                  (int)camera, robu_cam, pad.gc != nullptr, (int)show_video,
                  link ? (int)lround(wheel_left * 10) : -9, link ? (int)lround(wheel_right * 10) : -9);
-        snprintf(shown_now + strlen(shown_now), sizeof(shown_now) - strlen(shown_now), " a%d%d m%d%d k%d%d%d",
-                 robu_auto, (int)auto_req, (int)seek_code, (int)seek_req, (int)wheel_lock, robu_lock, (int)lround(robu_lock_edges));
+        snprintf(shown_now + strlen(shown_now), sizeof(shown_now) - strlen(shown_now), " a%d%d m%d%d k%d%d%d f%d%d",
+                 robu_auto, (int)auto_req, (int)seek_code, (int)seek_req, (int)wheel_lock, robu_lock, (int)lround(robu_lock_edges),
+                 (int)follow.on, (int)floor_on);
         bool changed = exposed || strcmp(shown_now, last_shown) != 0;
         if (!new_frame && (now - last_render < RENDER_MS || (!changed && now - last_render < REDRAW_MS)))
             continue;
@@ -1429,7 +1437,7 @@ int main(int argc, char** argv) {
         SDL_RenderSetScale(ren, (float)k, (float)k);
         char kk[16];
         snprintf(kk, sizeof(kk), "%.2f|", k);
-        fill(ren, 0, 0, win_w, win_h, 248, 249, 250);
+        fill(ren, 0, 0, win_w, win_h, (Uint8)BG[2], (Uint8)BG[1], (Uint8)BG[0]);
         if (show_video) {
             if (tex && !video_waiting) {
                 SDL_Rect dst = {0, 0, vid_w, vid_h};
@@ -1570,96 +1578,62 @@ int main(int argc, char** argv) {
             }
             hud_t.draw(ren, 0, vid_h - HUD_H, vid_w, HUD_H);
         }
-        // direction pad: what the controls ask for, or what ROBU does while it avoids obstacles
-        // (centre light: green link, red none, purple obstacle avoidance)
-        int shown_dir = link && robu_auto ? robu_dir : dir;
-        triangle(ren, ox + 110, 40, ox + 75, 95, ox + 145, 95, shown_dir == 1);     // forward
-        triangle(ren, ox + 110, 260, ox + 75, 205, ox + 145, 205, shown_dir == 4);  // backward
-        triangle(ren, ox + 20, 150, ox + 75, 115, ox + 75, 185, shown_dir == 2);    // left
-        triangle(ren, ox + 200, 150, ox + 145, 115, ox + 145, 185, shown_dir == 3); // right
-        if (link && robu_auto) fill(ren, ox + 92, 132, 36, 36, 123, 44, 191);
-        else fill(ren, ox + 92, 132, 36, 36, link ? 43 : 201, link ? 138 : 42, link ? 62 : 42);
-        fill(ren, ox + 240, 30, 190, 16, 222, 226, 230);            // speed 300-500
-        if (stick_driving) {   // set speed pale, the stick's speed over it
-            fill(ren, ox + 240, 30, (speed - SPEED_MIN) * 190 / (SPEED_MAX - SPEED_MIN) + 4, 16, 165, 201, 239);
-            fill(ren, ox + 240, 30, (std::min(drive_speed, SPEED_MAX) - SPEED_MIN) * 190 / (SPEED_MAX - SPEED_MIN) + 4, 16, 28, 126, 214);
-        } else {
-            fill(ren, ox + 240, 30, (speed - SPEED_MIN) * 190 / (SPEED_MAX - SPEED_MIN) + 4, 16, 28, 126, 214);
-        }
-        fill(ren, ox + 240, 70, 190, 16, 222, 226, 230);            // balance: left of centre = left wheel
-        fill(ren, ox + 334, 66, 2, 24, 134, 142, 150);
-        int bal_w = std::abs(balance) * 94 / MAX_BALANCE;           // half the bar at the limit
-        if (balance > 0) fill(ren, ox + 335 - bal_w, 70, bal_w, 16, 232, 89, 12);
-        if (balance < 0) fill(ren, ox + 335, 70, bal_w, 16, 166, 118, 10);
-        fill(ren, ox + 240, 110, 190, 16, 222, 226, 230);           // obstacle distance, 0-200 cm
-        if (link && robu_dist >= 0) {
-            int w = (int)std::min(190.0, robu_dist / 200.0 * 190);
-            bool close_by = robu_dist < 25;
-            fill(ren, ox + 240, 110, w, 16, close_by ? 201 : 28, close_by ? 42 : 126, close_by ? 42 : 214);
-        }
-        // camera: pan across (0-180), tilt down the box from straight up (0) to its lowest
-        // (CAMERA_TILT_DOWN_MAX, the box's bottom edge, drawn darker); a line where it looks level
-        fill(ren, ox + 240, 150, 190, 120, 222, 226, 230);
-        int level_y = 150 + 5 + (int)lround(90 * 110 / CAMERA_TILT_DOWN_MAX);
-        fill(ren, ox + 240, level_y, 190, 1, 160, 168, 176);
-        fill(ren, ox + 240, 267, 190, 3, 134, 142, 150);
-        fill(ren, ox + 240 + (int)((180 - pan) * 180 / 180),
-             150 + (int)lround(std::min(tilt, CAMERA_TILT_DOWN_MAX) * 110 / CAMERA_TILT_DOWN_MAX), 10, 10, 123, 44, 191);
-        if (camera) {   // camera light: green streaming, amber asked for but not running, grey no link
-            bool on = link && robu_cam == 1, failed = link && robu_cam == 2;
-            fill(ren, ox + 416, 256, 10, 10, on ? 43 : failed ? 240 : 173, on ? 138 : failed ? 140 : 181,
-                 on ? 62 : failed ? 0 : 189);
-        }
-        // gamepad light: blue connected, grey none
-        fill(ren, ox + 20, 276, 10, 10, pad.gc ? 28 : 206, pad.gc ? 126 : 212, pad.gc ? 214 : 218);
-
-        // labels for the bars, the lights and the Help button
-        {
-            // the driving mode's badge: 0 remote control, 1/2 obstacle avoidance starting/on, 3/4 Find
-            // Mickey starting/on; and each mode's chip (0 off, 1 asked for, 2 on)
-            int mode = link && robu_auto ? 2 : auto_req ? 1 : seek_req ? (seek_code ? 4 : 3) : 0;
-            PanelModes pm;
-            pm.follow = follow.on ? 2 : 0;
-            pm.find = seek_req ? (seek_code ? 2 : 1) : 0;
-            pm.floor = floor_on ? 2 : 0;
-            pm.avoid = link && robu_auto ? 2 : auto_req ? 1 : 0;
-            std::string obstacle = !link ? "--" : robu_dist < 0 ? "none" : std::to_string((int)lround(robu_dist)) + " cm";
-            std::string pk = std::string(kk) + spd + "|" + bal + "|" + obstacle + "|" + std::to_string(ipan) + "|" +
-                             std::to_string(itilt) + "|" + std::to_string(pad.gc != nullptr) + std::to_string((int)link) +
-                             std::to_string(mode) + std::to_string(pm.follow) + std::to_string(pm.find) +
-                             std::to_string(pm.floor) + std::to_string(pm.avoid);
+        // the control panel (draw_panel): status, who drives, the modes, the drive pad (what the
+        // controls ask for, or what ROBU does while it avoids obstacles) and the telemetry
+        if (panel_shown()) {
+            PanelState ps;
+            ps.speed_text = spd;
+            ps.balance_text = bal;
+            ps.obstacle_text = !link ? "--" : robu_dist < 0 ? "none" : std::to_string((int)lround(robu_dist)) + " cm";
+            ps.speed = speed;
+            ps.drive_speed = drive_speed;
+            ps.stick = stick_driving;
+            ps.balance = balance;
+            ps.pan = ipan;
+            ps.tilt = itilt;
+            ps.self = link && robu_auto;
+            ps.dir = ps.self ? robu_dir : dir;
+            ps.cam = !camera ? 0 : !link ? 3 : robu_cam == 1 ? 1 : robu_cam == 2 ? 2 : 3;
+            ps.gamepad = pad.gc != nullptr;
+            ps.link = link;
+            ps.dist = robu_dist;
+            // who drives: 0 remote control, 1/2 obstacle avoidance starting/on, 3/4 Find Mickey
+            // starting/on; and each mode's chip (0 off, 1 asked for, 2 on)
+            ps.mode = link && robu_auto ? 2 : auto_req ? 1 : seek_req ? (seek_code ? 4 : 3) : 0;
+            ps.pm.follow = follow.on ? 2 : 0;
+            ps.pm.find = seek_req ? (seek_code ? 2 : 1) : 0;
+            ps.pm.floor = floor_on ? 2 : 0;
+            ps.pm.avoid = link && robu_auto ? 2 : auto_req ? 1 : 0;
+            char pk[200];
+            snprintf(pk, sizeof(pk), "%s%s|%s|%s|%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", kk, spd, bal,
+                     ps.obstacle_text.c_str(), ps.speed, ps.drive_speed, (int)ps.stick, ps.balance, ps.pan, ps.tilt,
+                     (int)ps.self, ps.dir, ps.cam, (int)ps.gamepad, (int)link, link ? (int)lround(robu_dist) : -2,
+                     ps.mode, ps.pm.follow, ps.pm.find, ps.pm.floor, ps.pm.avoid);
             if (panel_t.stale(pk)) {
-                panel_t.c.reset(PANEL_W, WHEELS_Y, k, with_alpha(INK, 0), true);
-                draw_panel_text(panel_t.c, spd, bal, obstacle, ipan, itilt, pad.gc != nullptr, link, mode, pm);
+                panel_t.c.reset(PANEL_W, WHEELS_Y, k, BG, false);
+                draw_panel(panel_t.c, ps);
                 panel_t.upload(ren);
             }
             panel_t.draw(ren, ox, 0, PANEL_W, WHEELS_Y);
-            if (help_btn_t.stale(kk)) {
-                Canvas& b = help_btn_t.c;
-                b.reset(HELP_BTN_W, HELP_BTN_H, k, BLUE, false);
-                b.text("Help", (HELP_BTN_W - b.width("Help", 13, true)) / 2, 15.5, 13, cv::Scalar(255, 255, 255), true);
-                help_btn_t.upload(ren);
-            }
-            help_btn_t.draw(ren, ox + HELP_BTN_X, HELP_BTN_Y, HELP_BTN_W, HELP_BTN_H);
         }
 
         // wheel speeds below the controls when there is no video to draw them on
-        if (!show_video) {
+        if (!show_video) {   // (the panel is always shown then)
             char wk[64];
             snprintf(wk, sizeof(wk), "%s%d %d %d %d", kk, (int)link, link ? (int)lround(wheel_left * 10) : -9,
                      link ? (int)lround(wheel_right * 10) : -9, (int)wheel_scale);
             if (wheels_t.stale(wk)) {
-                wheels_t.c.reset(PANEL_W, WHEELS_H, k, cv::Scalar(250, 249, 248), false);
+                wheels_t.c.reset(PANEL_W, WHEELS_H, k, BG, false);
                 draw_wheels(wheels_t.c, link, wheel_left, wheel_right, wheel_scale);
                 wheels_t.upload(ren);
             }
             wheels_t.draw(ren, ox, WHEELS_Y, PANEL_W, WHEELS_H);
         }
-        if (stats_on) {   // ROBU's Pi, the link, the sensors
+        if (panel_mode == 2 && panel_shown()) {   // ROBU's Pi, the link, the sensors
             char sk[64];
             snprintf(sk, sizeof(sk), "%s%u %d %d", kk, stats_version, (int)(link && sys_ok), (int)link);
             if (stats_t.stale(sk)) {
-                stats_t.c.reset(PANEL_W, STATS_H, k, cv::Scalar(250, 249, 248), false);
+                stats_t.c.reset(PANEL_W, STATS_H, k, BG, false);
                 draw_stats(stats_t.c, link && sys_ok, sys, health, link);
                 stats_t.upload(ren);
             }
@@ -1694,7 +1668,7 @@ int main(int argc, char** argv) {
     detection.stop();
     video.stop();
     if (tex) SDL_DestroyTexture(tex);
-    for (CachedTexture* t : {&hud_t, &stats_t, &help_t, &help_btn_t, &wheels_t, &panel_t, &info_t, &waiting_t})
+    for (CachedTexture* t : {&hud_t, &stats_t, &help_t, &wheels_t, &panel_t, &info_t, &waiting_t})
         t->destroy();
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);

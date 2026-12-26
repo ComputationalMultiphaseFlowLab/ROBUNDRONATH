@@ -29,16 +29,15 @@ static const char* DIR_NAME[5] = {"STOP", "FORWARD", "LEFT", "RIGHT", "BACKWARD"
 static const int VIDEO_PORT = 2000;          // client.exe on ROBU streams here (UDP)
 static const int VIDEO_W = 640, VIDEO_H = 480;   // the video shown at least this big, and
 static const int VIDEO_MAX_H = 1080;            // as big as the screen allows, up to this tall
-static const int MODES_Y = 302, MODES_H = 22;    // the modes' row (LB LT RB RT), under the controls
 static const int WHEELS_Y = 328, WHEELS_H = 58;   // wheel speed strip at the bottom of the panel
 static const int PANEL_W = 460, PANEL_H = WHEELS_Y + WHEELS_H;
 static const double WHEEL_SCALE_MIN = 30;       // wheel bars' full scale at least (hand turning ~20)
 static const int HUD_H = 62;                    // translucent telemetry band at the bottom of the video
-static const int STATS_H = 314;                 // system panel (x / gamepad X) below the controls
+static const int STATS_H = 324;                 // system panel (x / gamepad X) below the controls
 static const Uint32 SYSTEM_STALE_MS = 3500;     // system info older than this: shown as missing
 static const Uint32 PING_MS = 1000;             // round-trip delay measured this often
-static const int HELP_BTN_W = 64, HELP_BTN_H = 22;   // Help button, bottom right of the controls
-static const int HELP_BTN_X = PANEL_W - HELP_BTN_W - 30, HELP_BTN_Y = 273;
+static const int HELP_BTN_W = 64, HELP_BTN_H = 24;   // Help button, top right of the panel
+static const int HELP_BTN_X = PANEL_W - HELP_BTN_W - 16, HELP_BTN_Y = 12;
 static const Uint32 START_DOUBLE_MS = 500;      // gamepad Start / F1: a second press within this shuts ROBU down
 static const Uint32 RESTART_CONFIRM_MS = 3000;   // the second press must come within this
 

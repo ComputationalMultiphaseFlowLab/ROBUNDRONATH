@@ -31,6 +31,9 @@
 //   ARRIVED   the doll fills the view: ROBU stays and the head follows the doll; ROBU turns when
 //             the head has to look more than SEEK_HEAD_TURN_DEG aside, and drives after the doll
 //             when it stays smaller than SEEK_RESUME_FILL of the view
+//   BACKOFF   there, the doll lost from view while right in front (too close, or too dark, to be
+//             recognised): ROBU backs off SEEK_BACKOFF_CM, once, and looks again; seen then, it is
+//             there (and after it only once it is clearly further)
 // The doll's direction and size are smoothed over SEEK_FILTER_S and every reaction has a dead band
 // and a hold time, so a close doll's jittering box does not shake ROBU.
 #ifndef MICKEY_SEEKER_H
@@ -44,8 +47,10 @@
 
 static const unsigned SEEK_SEEN_MS      = 350;   // the doll counts as in view if seen this recently
 static const int      SEEK_CONFIRM      = 3;     // ... and found for sure with this many sightings in a second
-static const double   SEEK_ALIGN_DEG    = 15;    // stopped, the doll further aside than this: turn to it
-static const double   SEEK_STRAY_DEG    = 25;    // driving, further than this: stop and line up again
+static const double   SEEK_ALIGN_DEG    = 15;    // stopped, the doll further aside than this: turn to it ...
+static const double   SEEK_ALIGN_FAR_DEG = 25;   // ... this, further than SEEK_MID_CM: the drive steers out the
+                                                 // rest (a spin turns at least ~20 degrees: small ones overshoot)
+static const double   SEEK_STRAY_DEG    = 30;    // driving, further than this: stop and line up again
 static const double   SEEK_STEER_DEG    = 3;     // one wheel balance step (5 PWM) per this many degrees aside
 static const int      SEEK_STEER_MAX    = 6;     // ... at most (30 PWM: about 15 degrees a second; the lock
 static const int      SEEK_STEER_MAX_CLOSE = 4;  //     holds the ratio), this close to the doll
@@ -81,7 +86,8 @@ static const double   SEEK_STOP_CM      = 15;    // ROBU stops by itself on a re
 static const double   SEEK_BLOCK_CM     = 50;    // a reading under this ...
 static const double   SEEK_BLOCK_MARGIN_CM = 25; // ... and this much short of the doll's distance: in the way
 static const unsigned SEEK_LOST_MS      = 400;   // driving, the doll unseen this long: stop ...
-static const unsigned SEEK_LOST_FAR_MS  = 1200;  // ... this, further than SEEK_FAR_CM (a small box comes and goes)
+static const unsigned SEEK_LOST_FAR_MS  = 600;   // ... this, further than SEEK_FAR_CM (a small box comes and goes;
+                                                 // not longer: ROBU drives blind meanwhile)
 static const unsigned SEEK_ARRIVED_LOST_MS = 400;    // there, unseen this long: it left at a side (or moving
 static const double   SEEK_EXIT_SIDE_DEG = 20;   //   out that way): ROBU turns after it at once; else REACQUIRE
 static const unsigned SEEK_TURN_TO_LOST_MS = 1500;   // the head not finding it this long: ROBU turns ...
@@ -109,6 +115,10 @@ static const unsigned SEEK_DETOUR_MIN_MS = 5000; // going round something at lea
 static const unsigned SEEK_DETOUR_MAX_MS = 12000;// ... and at most this long
 static const unsigned SEEK_VIDEO_MS     = 1500;  // no view of the doll (found or not) this long: wait, stopped
 static const int      SEEK_TILT_MAX     = 129;   // RCBot3's CAMERA_TILT_DOWN_MAX
+static const double   SEEK_BACKOFF_CM   = 12;    // there and the doll lost from view (too close to be recognised):
+static const int      SEEK_BACKOFF_POWER = 430;  // back off this far, slowly, once, and look again
+static const double   SEEK_BACKED_FILL  = 0.35;  // backed off: in view this big (or this near) counts as there,
+static const double   SEEK_BACKED_CM    = 60;    // and after it again only once smaller than this
 
 // what the camera shows of the doll, from the main loop's Follow Mickey (remote's clock)
 struct DollView {
@@ -137,13 +147,13 @@ public:
     explicit MickeySeeker(Avoider& av) : av_(av) {}
     bool on() const { return st_ != OFF; }
     // for the panel: 0 off, then the phases below
-    int code() const { return st_ == OFF ? 0 : waiting_ ? 11 : (int)st_; }
+    int code() const { return st_ == OFF ? 0 : waiting_ ? 12 : (int)st_; }
     static const char* text(int c) {
-        static const char* T[12] = {"off", "stopping / head turning", "looking around", "turning to look",
+        static const char* T[13] = {"off", "stopping / head turning", "looking around", "turning to look",
                                     "quick look", "turning to Mickey", "driving to Mickey",
                                     "Mickey out of view: finding it", "with Mickey", "roaming",
-                                    "going round an obstacle", "waiting for video"};
-        return c >= 0 && c < 12 ? T[c] : "";
+                                    "going round an obstacle", "backing off to see Mickey", "waiting for video"};
+        return c >= 0 && c < 13 ? T[c] : "";
     }
     // the head is this one's to aim (pan, tilt); else Follow Mickey's
     bool owns_head() const { return head_mine_; }
@@ -181,6 +191,7 @@ public:
         rms_ = rms;
         say("on (LT again: off)\n");
         rotated_ = false;
+        backed_off_ = false;
         waiting_ = false;
         last_seen_ = 0;
         last_dist_ = -1;
@@ -208,6 +219,7 @@ public:
         case ROAM: case DETOUR: av_.robu_done(av_.goal, why, rms); break;
         case ALIGN: aligned(now); break;
         case SPIN: rest(N_QUICK, now, true); break;
+        case BACKOFF: rest(N_DECIDE, now, true); break;
         case APPROACH:
             if (why == 1) rest(N_DECIDE, now, true);
             else if (close(now)) arrive(now, "stopped by its sensor");
@@ -232,9 +244,10 @@ public:
         if (!v_.at || now - v_.at > SEEK_VIDEO_MS) {
             if (!waiting_) {
                 say("no video: waiting (the camera: Y / c)\n");
+                bool roaming = st_ == ROAM || st_ == DETOUR || (st_ == REST && next_ == N_ROAM);
                 if (av_.on()) av_.stop("Find Mickey: no video");
                 waiting_ = true;
-                rest(N_LOOK, now);
+                rest(roaming ? N_ROAM : N_LOOK, now);   // roaming: on with it once the video is back
             }
             dir = 0;
             since_ = now;   // the rest lasts until the video is back
@@ -286,6 +299,11 @@ public:
             pan = SEEK_QUICK_PAN[quick_i_];
             tilt = SEEK_QUICK_TILT[quick_i_];
             break;
+        case BACKOFF:   // the head held still
+            dir = 4;
+            speed = SEEK_BACKOFF_POWER;
+            if (confirmed(now) || in_state >= 2500) rest(N_DECIDE, now, true);
+            break;
         case ALIGN:   // the head held still
             dir = turn_deg_ > 0 ? 2 : 3;
             speed = AUTO_TURN_POWER;
@@ -321,7 +339,11 @@ public:
                 leave_since_ = turn_since_ = 0;
                 if (now - last_seen_ > SEEK_ARRIVED_LOST_MS) {
                     double p = predicted();
-                    if (fabs(p) > SEEK_EXIT_SIDE_DEG) {   // it left at a side: after it at once
+                    if (!backed_off_ && close(now)) {   // too close to be recognised: back off and look
+                        backed_off_ = true;
+                        say("Mickey too close to see: backing off %.0f cm\n", SEEK_BACKOFF_CM);
+                        rest(N_BACKOFF, now, true);
+                    } else if (fabs(p) > SEEK_EXIT_SIDE_DEG) {   // it left at a side: after it at once
                         p = p < -90 ? -90 : p > 90 ? 90 : p;
                         say("Mickey went off %.0f degrees %s: turning after it\n", fabs(p), p > 0 ? "left" : "right");
                         lost_turned_ = true;
@@ -334,7 +356,8 @@ public:
                 break;
             }
             if (!filt_ok_) break;   // no sighting since ROBU last moved: its smoothed values are old
-            if (!v_.cut && ff_ < SEEK_RESUME_FILL) {
+            if (!v_.cut && (backed_off_ ? ff_ < SEEK_BACKED_FILL && (v_.dist < 0 || v_.dist >= SEEK_BACKED_CM)
+                                        : ff_ < SEEK_RESUME_FILL)) {
                 if (!leave_since_) leave_since_ = now ? now : 1;
                 if (now - leave_since_ >= SEEK_RESUME_MS) {
                     say("Mickey moved away (%.0f%% of the view%s): after it\n", 100 * ff_,
@@ -393,8 +416,8 @@ public:
     }
 
 private:
-    enum State { OFF, REST, LOOK, SPIN, QUICK, ALIGN, APPROACH, REACQUIRE, ARRIVED, ROAM, DETOUR };
-    enum Next { N_DECIDE, N_LOOK, N_QUICK, N_DETOUR, N_ARRIVED, N_ALIGN, N_APPROACH, N_SPIN };
+    enum State { OFF, REST, LOOK, SPIN, QUICK, ALIGN, APPROACH, REACQUIRE, ARRIVED, ROAM, DETOUR, BACKOFF };
+    enum Next { N_DECIDE, N_LOOK, N_QUICK, N_DETOUR, N_ARRIVED, N_ALIGN, N_APPROACH, N_SPIN, N_ROAM, N_BACKOFF };
     Avoider& av_;
     State st_ = OFF;
     Next next_ = N_DECIDE;
@@ -411,7 +434,7 @@ private:
     double heading_ = 0;
     unsigned last_edge_ = 0;
     // phases
-    bool rotated_ = false, after_align_ = false, lost_turned_ = false;
+    bool rotated_ = false, after_align_ = false, lost_turned_ = false, backed_off_ = false;
     int spins_ = 0, quick_i_ = 0, av_goal_ = 0, block_n_ = 0;
     unsigned passes_at_ = 0, look_done_ = 0, quick_at_ = 0, leave_since_ = 0, turn_since_ = 0;
     double turn_deg_ = 0, approach_tilt_ = 90;
@@ -500,7 +523,7 @@ private:
             int side = turn_deg_ > 0;
             if (turned * turn_deg_ > 0) {
                 double ex = fabs(turned) - spin_asked_;
-                over_[side] = 0.6 * over_[side] + 0.4 * ex;
+                over_[side] = 0.75 * over_[side] + 0.25 * ex;   // slowly: spins on tile vary a lot
                 over_[side] = over_[side] < 0 ? 0 : over_[side] > SEEK_OVERSHOOT_MAX_DEG ? SEEK_OVERSHOOT_MAX_DEG : over_[side];
             }
             last_b_ -= turned;   // where it went, seen from the new heading
@@ -514,6 +537,11 @@ private:
         case N_DETOUR: detour(now); break;
         case N_ARRIVED: enter(ARRIVED, now, false); leave_since_ = turn_since_ = 0; break;
         case N_ALIGN: spin_to(now); break;
+        case N_ROAM: avoid(ROAM, now); break;
+        case N_BACKOFF:
+            enter(BACKOFF, now, true);   // the head stays where it is
+            limit_edges = SEEK_BACKOFF_CM * 10 / AUTO_MM_PER_EDGE;
+            break;
         case N_APPROACH: drive(now); break;
         case N_SPIN:
             enter(SPIN, now, true);   // the head stays ahead
@@ -533,9 +561,16 @@ private:
             return;
         }
         lost_turned_ = false;
+        if (backed_off_) {   // backed off from a doll too close to see: in view again, near, is there
+            if (v_.fill >= SEEK_BACKED_FILL || (v_.dist > 0 && v_.dist < SEEK_BACKED_CM)) {
+                arrive(now, "in view again after backing off");
+                return;
+            }
+            backed_off_ = false;   // it has gone further: after it as usual
+        }
         if (there()) { arrive(now, "it fills the view"); return; }
         double b = bearing(now);
-        if (fabs(b) > SEEK_ALIGN_DEG) {
+        if (fabs(b) > (last_dist_ > SEEK_MID_CM ? SEEK_ALIGN_FAR_DEG : SEEK_ALIGN_DEG)) {
             say("Mickey %.0f degrees %s%s: turning to it\n", fabs(b), b > 0 ? "left" : "right",
                 v_.dist > 0 ? (", " + std::to_string((int)v_.dist) + " cm").c_str() : "");
             align(now, b, v_.meas_tilt);
