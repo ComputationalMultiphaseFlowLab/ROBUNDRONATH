@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	double x = world == 2 ? 40 : 60, y = world == 2 ? 30 : 40, th = M_PI / 2 * (world == 2 ? 1 : 0.3);
-	const double TRACK = 13.3, MMPE = 0.51, R_BOT = 9, DT = 0.002;
+	const double TRACK = 14.6, MMPE = 0.51, R_BOT = 9, DT = 0.002;
 	exponential_distribution<double> jitter(1.0 / std::max(0.1, lat_ms * 0.4));
 	auto delay = [&]() { return (unsigned)lround(lat_ms * 0.6 + jitter(rng)); };
 	Avoider av;

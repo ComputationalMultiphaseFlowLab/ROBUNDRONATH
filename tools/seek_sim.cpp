@@ -97,7 +97,8 @@ double curve(double pwm, bool left) {
 double SPIN_FACTOR = 0.75;                   // spinning, the wheels scrub: 0.75 of the driving speed (290 deg/s at 440)
 double TAU_ON = 0.08, TAU_OFF_L = 0.25, TAU_OFF_R = 0.09;
 double TAU_SPIN_OFF[2] = {0.13, 0.158};   // a spin coasting (left, right): tuned by --spin-cal to ROBU's turns
-const double TRACK = 13.3, MMPE = 0.51, R_BOT = 10, DT = 0.002;
+const double TRACK = 14.6, MMPE = 0.51,   // (14.6: 4.0 degrees an edge in a spin, as measured)
+             R_BOT = 10, DT = 0.002;
 
 std::mt19937 rng;
 double U() { return uniform_real_distribution<double>(0, 1)(rng); }
@@ -113,6 +114,9 @@ struct Robu {
     long el = 0, er = 0;
     int cur_dir = 0;
     double spin_k = 1;                       // this spin: how far ROBU really turns per encoder degree
+    double coast_k = 0.5;                    // a stop after a straight drive: the share of the wheels' unequal
+                                             // coasting that turns ROBU (the video: about half, 2026-12-26)
+    int last_dir = 0;
     int spin_dir_seen = 0;
     // sonar
     unsigned pings = 0, ping_t = 0, next_ping = 0, ping_done = 0, ping_start = 0, head_still_since = 0;
@@ -201,6 +205,8 @@ struct Robu {
         bool spinning = cur_dir == 2 || cur_dir == 3;
         if (spinning) { tl *= SPIN_FACTOR; tr *= SPIN_FACTOR; }
         if (spinning && spin_dir_seen != cur_dir) spin_k = 1 + N(0.05);   // a new spin: its own slip
+        if (!cur_dir && (last_dir == 1 || last_dir == 4)) coast_k = std::max(0.1, 0.5 + N(0.15));   // a stop: its own
+        last_dir = cur_dir;
         if (cur_dir) spin_dir_seen = cur_dir;
         bool was_spin = spin_dir_seen == 2 || spin_dir_seen == 3;
         double ts = TAU_SPIN_OFF[spin_dir_seen == 3];
@@ -210,7 +216,8 @@ struct Robu {
         if (!cur_dir && fabs(vr) < 8) vr = 0;
         if (!cur_dir && !vl && !vr) spin_dir_seen = 0;
         double dl = vl * DT * MMPE, dr = vr * DT * MMPE, ds = (dl + dr) / 2;
-        double dth = (dr - dl) / TRACK * (fabs(dr - dl) > fabs(dl + dr) ? spin_k : 1) + N(0.052 * sqrt(fabs(ds) / 100 + 1e-12));
+        bool spin_motion = fabs(dr - dl) > fabs(dl + dr);
+        double dth = (dr - dl) / TRACK * (spin_motion ? spin_k : !cur_dir ? coast_k : 1) + N(0.052 * sqrt(fabs(ds) / 100 + 1e-12));
         double nx = x + ds * cos(th), ny = y + ds * sin(th);
         bool hit = false, doll = hypot(nx - mx, ny - my) < R_BOT + 6;   // the doll itself (soft: a touch)
         for (auto& s : walls) if (seg_dist(nx, ny, s) < R_BOT) hit = true;

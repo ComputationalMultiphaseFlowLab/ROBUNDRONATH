@@ -60,7 +60,7 @@ static const double STOP_CM = 30;         // driving ahead: a reading under this
 static const double SAFE_MARGIN_CM = 45;  // clear room needed ahead beyond the run (stopping, coasting)
 static const double MIN_RUN_CM = 25;      // shorter than this is not worth a run
 static const double HOLD_MM = 30;         // put ROBU back if it ends further than this from its start
-static const double DEG_PER_SPIN_EDGE = 4.4;   // turn for an edge of each wheel in opposite directions
+static const double DEG_PER_SPIN_EDGE = 4.0;   // turn for an edge of each wheel in opposite directions
 static volatile bool stop_requested = false;
 static double pos_mm = 0, heading_deg = 0;     // ROBU's place and heading from the encoders (+ ahead, + left)
 

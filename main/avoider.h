@@ -16,7 +16,7 @@
 //   the wheels start turning at PWM 360-380; encoder edges/s left/right at PWM 350: 37/13,
 //   450: 85/68, 550: 120/109, 700: 121/108 (the motors top out near 550); an edge = 5.1 mm of
 //   wheel travel; the left wheel runs 10-20% faster than the right at the same PWM; after a stop
-//   from ~120 edges/s the wheels coast 30/11 edges; spinning in place turns ROBU about 4.4 degrees
+//   from ~120 edges/s the wheels coast 30/11 edges; spinning in place turns ROBU about 4.0 degrees
 //   per edge (both wheels averaged, coasting included: a wheel track of about 13 cm); the sensor
 //   reads within 0.5 cm, and its readings are right about 60 ms after the head stops moving.
 static const int    AUTO_MIN_POWER    = 420;   // driving with little room (just above where the wheels start)
@@ -28,7 +28,11 @@ static const double AUTO_STOP_CM      = 20;    // stop this far from an obstacle
 static const double AUTO_REACT_S      = 0.3;   // ... this time (sensor delay and coasting) at the present speed
 static const double AUTO_FAR_CM       = 250;   // longer readings, and nothing in range, count as this
 static const double AUTO_MM_PER_EDGE  = 5.1;   // 65 mm wheel, 40 edges a turn
-static const double AUTO_DEG_PER_EDGE = 4.4;   // ROBU's turn per edge of both wheels in opposite directions
+static const double AUTO_DEG_PER_EDGE = 4.0;   // ROBU's turn per edge of both wheels in opposite directions:
+                                               // 2.5 in tyres (63.5 mm: 4.99 mm an edge; the sonar on straight
+                                               // drives: 5.07) 6 in apart give 3.8; 8 spins measured on the video
+                                               // (still frames before and after, 2026-12-26): 4.04. 4.4 before
+                                               // (13.3 cm track): every turn was taken as 8-10% more than it was
 static const int    AUTO_TURN_POWER   = 440;   // spinning in place
 static const double AUTO_TURN_COAST_S = 0.08;  // a spin coasts on this many seconds of its speed (learned)
 static const int    AUTO_SCAN_STEP    = 18;    // degrees between scan readings (the beam is about 24 degrees wide);

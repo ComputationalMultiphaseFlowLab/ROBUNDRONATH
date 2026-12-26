@@ -163,6 +163,9 @@ static const unsigned SEEK_HINT_FORGET_MS = 60000;   // ... within this long: so
 static const double   SEEK_HINT_STOP_CM = 35;    // driving closer: ROBU stops by itself on a reading under this
 static const double   SEEK_MAP_STOP_CM  = 45;    // driving toward floor not seen yet: on this (more room for a spin)
 static const unsigned SEEK_HINT_GO_MS   = 9000;  // ... and the drive ends after this long at most
+static const double   SEEK_COAST_TURN_SHARE = 0.5;   // the wheels coasting unequally after a straight drive (left
+                                                   // 30 edges, right 11): the encoders say a turn of up to 40
+                                                   // degrees, the video about half that (5 drives, 2026-12-26)
 static const double   SEEK_MAP_BUMP_CM  = 30;    // a wall on the floor map this close ahead stops a straight drive
 static const double   SEEK_MOVED_DEG    = 8;     // there, the doll's direction moving this much ...
 static const unsigned SEEK_MOVED_MS     = 800;   // ... within this long before it left the view (or its size
@@ -671,10 +674,13 @@ private:
         prev_er_ = er;
         if (motor_dir) motion_ = motor_dir;
         int sl = (motion_ == 2 || motion_ == 4) ? -1 : 1, sr = (motion_ == 3 || motion_ == 4) ? -1 : 1;
-        heading_ += AUTO_DEG_PER_EDGE / 2 * (sr * dr - sl * dl);
+        double dh = AUTO_DEG_PER_EDGE / 2 * (sr * dr - sl * dl);
+        if (sl == sr && !motor_dir) dh *= SEEK_COAST_TURN_SHARE;   // coasting after a straight drive
         if (sl > 0 && sr > 0) odo_mm_ += AUTO_MM_PER_EDGE * (dl + dr) / 2.0;
+        double mid = heading_ + dh / 2;   // (along the arc: its middle heading)
+        heading_ += dh;
         if (sl == sr && (dl || dr)) {   // ahead or back: the place on the map
-            double ds = sl * AUTO_MM_PER_EDGE * (dl + dr) / 2.0 / 10, a = heading_ * M_PI / 180;
+            double ds = sl * AUTO_MM_PER_EDGE * (dl + dr) / 2.0 / 10, a = mid * M_PI / 180;
             x_ += ds * cos(a);
             y_ += ds * sin(a);
             if (st_ != OFF) map_.visit(x_, y_);
