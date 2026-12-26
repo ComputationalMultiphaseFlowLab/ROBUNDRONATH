@@ -192,7 +192,7 @@ public:
     void stop(const char* why) {
         if (st_ == OFF) return;
         if (av_.on()) av_.stop("Find Mickey off");
-        av_.max_power = AUTO_MAX_POWER;   // as obstacle avoidance (LB) wants it
+        av_.max_power = AUTO_MAX_POWER;   // as obstacle avoidance (RT) wants it
         av_.head_still_moving = false;
         say("off: %s\n", why);
         st_ = OFF;

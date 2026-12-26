@@ -67,18 +67,48 @@ static void draw_hud(Canvas& c, int w, bool link, int dir, int pwm_l, int pwm_r,
     }
 }
 
+// each gamepad mode, for its chip on the panel: 0 off, 1 asked for (starting), 2 on
+struct PanelModes { int follow = 0, find = 0, floor = 0, avoid = 0; };
+
 // Labels for the control panel's bars, over them (transparent BGRA)
-// mode: 0 remote control, 1 obstacle avoidance asked for (starting), 2 obstacle avoidance
+// mode (who drives): 0 remote control, 1 obstacle avoidance asked for (starting), 2 obstacle
+// avoidance, 3 Find Mickey asked for (starting), 4 Find Mickey
 static void draw_panel_text(Canvas& c, const std::string& speed, const std::string& balance,
                             const std::string& obstacle, int pan, int tilt, bool gamepad, bool link,
-                            int mode) {
-    // which mode is active: a badge between the gamepad light and the Help button
-    const char* mode_text[3] = {"RC MODE", "STARTING AVOIDANCE...", "OBSTACLE AVOIDANCE"};
-    cv::Scalar mode_bg = mode == 0 ? cv::Scalar(214, 126, 28, 255) : mode == 1 ? cv::Scalar(220, 150, 190, 255)
-                                                                         : cv::Scalar(191, 44, 123, 255);
-    c.rect(130, 273, 220, 22, mode_bg);
+                            int mode, const PanelModes& pm) {
+    // who drives: a badge between the gamepad light and the Help button
+    static const char* mode_text[5] = {"RC MODE", "STARTING AVOIDANCE...", "OBSTACLE AVOIDANCE",
+                                       "STARTING FIND MICKEY...", "FINDING MICKEY"};
+    // each mode's colour (BGRA), its pale form while starting
+    const cv::Scalar blue(214, 126, 28, 255), purple(191, 44, 123, 255), purple_pale(220, 150, 190, 255),
+        orange(20, 120, 230, 255), orange_pale(130, 185, 245, 255), teal(140, 140, 20, 255),
+        green(62, 138, 43, 255);
+    mode = mode < 0 || mode > 4 ? 0 : mode;
+    const cv::Scalar mode_bg[5] = {blue, purple_pale, purple, orange_pale, orange};
+    c.rect(130, 273, 220, 22, mode_bg[mode]);
     c.text(mode_text[mode], 240 - c.width(mode_text[mode], 12, true) / 2, 288.5, 12,
            cv::Scalar(255, 255, 255, 255), true);
+    // the four modes, one chip each with its gamepad button: lit while on, pale while starting
+    struct Chip { const char* button; const char* name; int state; cv::Scalar on, pale; };
+    const Chip chips[4] = {{"LB", "Follow Mickey", pm.follow, teal, teal},
+                           {"LT", "Find Mickey", pm.find, orange, orange_pale},
+                           {"RB", "Floor camera", pm.floor, green, green},
+                           {"RT", "Avoid obstacles", pm.avoid, purple, purple_pale}};
+    const double gap = 6, x0 = 16, cw = (PANEL_W - 2 * x0 - 3 * gap) / 4;
+    double size = 11;   // one size for all, the largest that fits each chip
+    for (const Chip& ch : chips)
+        while (size > 8 && c.width(ch.button, 10, true) + 5 + c.width(ch.name, size) > cw - 10) size -= 0.5;
+    for (int i = 0; i < 4; i++) {
+        const Chip& ch = chips[i];
+        double x = x0 + i * (cw + gap);
+        bool lit = ch.state > 0;
+        c.rect(x, MODES_Y, cw, MODES_H, lit ? (ch.state == 2 ? ch.on : ch.pale) : cv::Scalar(230, 226, 222, 255));
+        cv::Scalar ink = lit ? cv::Scalar(255, 255, 255, 255) : with_alpha(FAINT, 255);
+        double bw = c.width(ch.button, 10, true) + 5;
+        double tx = x + (cw - bw - c.width(ch.name, size)) / 2;
+        c.text(ch.button, tx, MODES_Y + 15, 10, ink, true);
+        c.text(ch.name, tx + bw, MODES_Y + 15, size, ink);
+    }
     c.text("Speed", 240, 22, 13, with_alpha(INK, 255), true);
     c.text_right(speed, 430, 22, 13, with_alpha(INK, 255));
     c.text("Wheel balance", 240, 62, 13, with_alpha(INK, 255), true);
@@ -251,10 +281,10 @@ static const Binding BINDINGS[] = {
     {"Help",                 "H, Help button",   "A"},
     {"Restart ROBU",         "F1",               "Start"},
     {"Shut down ROBU, quit", "F1 x2, F2 x2",     "Start twice"},
-    {"Obstacle avoidance",   "O (again: remote)", "LB (again: remote)"},
-    {"Floor camera",         "F",                "RB"},
-    {"Follow Mickey",        "",                 "RT (again: off)"},
+    {"Follow Mickey",        "",                 "LB (again: off)"},
     {"Find Mickey (drive to)", "N (again: off)",  "LT (again: off)"},
+    {"Floor camera",         "F",                "RB"},
+    {"Obstacle avoidance",   "O (again: remote)", "RT (again: remote)"},
     {"Record ride (on Mac)", "R",                ""},
     {"Stop + quit RCBot3",   "Esc",              "Back"},
 };

@@ -71,17 +71,18 @@
 //                      then roaming the room avoiding obstacles) and drives up to it until it
 //                      fills the camera's view (mickey_seeker.h; the drive controls are ignored
 //                      meanwhile)
-//   RT                 Follow Mickey on / off: the camera pans and tilts to keep the Mickey
+//   LB                 Follow Mickey on / off: the camera pans and tilts to keep the Mickey
 //                      doll (found by mickey.onnx, ROBU's own model, else as a COCO teddy bear)
 //                      in the middle of the video, and with no doll
 //                      in view searches the room for it; ROBU itself does not move. Moving the
 //                      camera by hand pauses the search; obstacle avoidance pauses it all
 //                      (follow_target.h)
 //   RB                 floor camera on / off, as f
-//   LB (keyboard o)    obstacle avoidance: ROBU drives about on its own toward open space
-//                      (RCBot3 does it; the drive controls are ignored meanwhile). LB again:
+//   RT (keyboard o)    obstacle avoidance: ROBU drives about on its own toward open space
+//                      (RCBot3 does it; the drive controls are ignored meanwhile). RT again:
 //                      back to remote control. It also ends by itself if ROBU's ultrasonic
 //                      sensor stops answering or the link is lost
+//   The panel shows each of these four modes (lit while on) under the driving mode's badge
 //   A                  help on / off (Guide too, on gamepads that send it; the F310's Mode
 //                      button cannot be used: in D mode the gamepad keeps it to itself, to swap
 //                      the left stick and D-pad). Gamepad buttons the remote does not use are
@@ -350,7 +351,7 @@ int main(int argc, char** argv) {
     printf("  x system panel on/off, h help (or click Help), o obstacle avoidance on/off, n Find Mickey on/off\n");
     printf("Gamepad (works with the window in the background too):\n");
     printf("  right stick drive (push further = faster, up to the set speed),\n  left stick camera (click: centre)\n");
-    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance (double press: straight lock), X system panel on/off,\n  Y camera on/off, B overlays, Back = Esc,\n  LB obstacle avoidance on/off, RB floor camera on/off,\n  RT Follow Mickey on/off, LT (key n) Find Mickey on/off (ROBU drives to the doll)\n");
+    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance (double press: straight lock), X system panel on/off,\n  Y camera on/off, B overlays, Back = Esc,\n  LB Follow Mickey on/off, LT (key n) Find Mickey on/off (ROBU drives to the doll),\n  RB floor camera on/off, RT (key o) obstacle avoidance on/off\n");
     printf("F1 or gamepad Start: restart ROBU (its programs closed, reboot, then reconnect)\n");
     printf("F1 or Start twice, or F2 twice: close ROBU's programs, shut ROBU down, close the remote\n");
     printf("Gamepad A: help\n");
@@ -377,8 +378,8 @@ int main(int argc, char** argv) {
     std::vector<int> held;      // direction keys currently down, in the order pressed
     int speed = 500, balance = 0;
     double pan = 90, tilt = 90;
-    FollowTarget follow;                      // Follow Mickey (gamepad RT): the camera keeps the doll in the middle
-    bool rt_down = false;                     // gamepad RT held (its press toggles Follow Mickey)
+    FollowTarget follow;                      // Follow Mickey (gamepad LB): the camera keeps the doll in the middle
+    bool rt_down = false;                     // gamepad RT held (its press toggles obstacle avoidance)
     unsigned int seq = 0;
     Uint32 last_send = 0, last_telemetry = 0, last_frame = SDL_GetTicks(), last_render = 0;
     char last_shown[400] = "";                // what the window last showed, to skip identical redraws
@@ -386,7 +387,7 @@ int main(int argc, char** argv) {
     int wait_ms = 4;                          // how long the loop may sleep waiting for an event
     int sent_dir = -1, sent_speed = -1, sent_balance = 99, sent_pan = -1, sent_tilt = -1;
     bool sent_camera = false;
-    bool auto_req = false, sent_auto = false;   // obstacle avoidance asked for (gamepad LB)
+    bool auto_req = false, sent_auto = false;   // obstacle avoidance asked for (gamepad RT, o)
     bool seek_req = false;                      // Find Mickey asked for (gamepad LT, n)
     Uint32 seek_req_since = 0;
     bool lt_down = false;                       // gamepad LT held (its press toggles Find Mickey)
@@ -425,12 +426,12 @@ int main(int argc, char** argv) {
     unsigned seek_video_at = 0, seek_start_at = 0, seek_done = 0;
     bool seek_cam_asked = false;
     if (seek_secs) printf("Test run: Find Mickey for %u s, then the remote closes\n", seek_secs);
-    // ROBU_FOLLOW=1: start with Follow Mickey on, and the camera on once ROBU is connected (as RT, Y)
+    // ROBU_FOLLOW=1: start with Follow Mickey on, and the camera on once ROBU is connected (as LB, Y)
     const char* follow_env = getenv("ROBU_FOLLOW");
     bool follow_env_cam = follow_env && strcmp(follow_env, "0") != 0;
     if (follow_env_cam) {
         follow.toggle(SDL_GetTicks());
-        printf("Follow Mickey on from the start (ROBU_FOLLOW; RT turns it off)\n");
+        printf("Follow Mickey on from the start (ROBU_FOLLOW; LB turns it off)\n");
     }
 
     // ---- obstacle avoidance, decided here (avoider.h) so ROBU's Pi stays free. A thread of its own
@@ -522,7 +523,7 @@ int main(int argc, char** argv) {
                             seeker.step(now, ms, fresh, cm, ping_t, el, er, hp, d);
                         }
                         if (want && !seeker.on() && !avoider.on() && !was_on) {   // on (once per request: if it stops
-                            last_done = dg;                        // itself, LB again starts it)
+                            last_done = dg;                        // itself, RT again starts it)
                             last_pings = pings;
                             avoider.start(ms);
                         }
@@ -657,7 +658,7 @@ int main(int argc, char** argv) {
         shutdown_and_quit();
     };
 
-    // obstacle avoidance on / off (gamepad LB, key o)
+    // obstacle avoidance on / off (gamepad RT, key o)
     std::function<void(const char*)> toggle_seek;
     auto toggle_auto = [&](const char* key) {
         if (!auto_req && seek_req) toggle_seek(key);   // one or the other drives
@@ -666,6 +667,22 @@ int main(int argc, char** argv) {
         ride.event(auto_req_since, "obstacle avoidance %s (%s)", auto_req ? "on" : "off", key);
         if (auto_req) printf("Obstacle avoidance on (%s again: back to remote control)\n", key);
         else printf("Back to remote control\n");
+        fflush(stdout);
+    };
+    // Follow Mickey on / off (gamepad LB): the camera follows the doll; Find Mickey uses it, so
+    // not while that runs
+    auto toggle_follow = [&](const char* key) {
+        if (seek_req) {
+            printf("Follow Mickey is part of Find Mickey now (LT turns it off)\n");
+            fflush(stdout);
+            return;
+        }
+        Uint32 t = SDL_GetTicks();
+        follow.toggle(t);
+        ride.event(t, "follow Mickey %s (%s)", follow.on ? "on" : "off", key);
+        printf("Follow Mickey %s", follow.on ? "on: the camera follows the doll (" : "off\n");
+        if (follow.on) printf("%s again: off)\n", key);
+        if (follow.on && !camera) printf("  (the camera is off: Y turns it on)\n");
         fflush(stdout);
     };
     // Find Mickey on / off (gamepad LT, key n): it needs the camera and Follow Mickey
@@ -741,7 +758,7 @@ int main(int argc, char** argv) {
                 else if (b == SDL_CONTROLLER_BUTTON_Y) { if (camera) camera_off(); else camera_on(); }
                 else if (b == SDL_CONTROLLER_BUTTON_B) press_b();
                 else if (b == SDL_CONTROLLER_BUTTON_BACK) { quit_robu = true; running = false; }
-                else if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) toggle_auto("LB");
+                else if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) toggle_follow("LB");
                 else if (b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) toggle_floor();
                 else if (b == SDL_CONTROLLER_BUTTON_START) press_start();
                 else if (b == SDL_CONTROLLER_BUTTON_A || b == SDL_CONTROLLER_BUTTON_GUIDE) help_shown = !help_shown;
@@ -873,18 +890,9 @@ int main(int argc, char** argv) {
         bool lt = pad.axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 0.5;
         if (lt && !lt_down) toggle_seek("LT");
         lt_down = lt;
-        // gamepad RT: Follow Mickey on / off (Find Mickey uses it: not while that runs)
+        // gamepad RT: obstacle avoidance on / off (F310: a trigger axis, as LT)
         bool rt = pad.axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 0.5;
-        if (rt && !rt_down && seek_req) {
-            printf("Follow Mickey is part of Find Mickey now (LT turns it off)\n");
-            fflush(stdout);
-        } else if (rt && !rt_down) {
-            follow.toggle(now);
-            ride.event(now, "follow Mickey %s (RT)", follow.on ? "on" : "off");
-            printf("Follow Mickey %s\n", follow.on ? "on: the camera follows the doll (RT again: off)" : "off");
-            if (follow.on && !camera) printf("  (the camera is off: Y turns it on)\n");
-            fflush(stdout);
-        }
+        if (rt && !rt_down) toggle_auto("RT");
         rt_down = rt;
         if (restarting) {
             int st = restart->state;
@@ -910,7 +918,7 @@ int main(int argc, char** argv) {
 
         // send at once on a change of direction, within 20 ms on other changes (the stick's
         // speed changes continuously), else as a heartbeat
-        // RCBot3 left obstacle avoidance by itself (sensor, link): the next LB starts it again
+        // RCBot3 left obstacle avoidance by itself (sensor, link): the next RT starts it again
         bool link_up = last_telemetry && now - last_telemetry < LINK_TIMEOUT_MS;
         if (auto_req && link_up && robu_auto == 0 && now - auto_req_since > 1500) {
             auto_req = false;
@@ -1389,7 +1397,7 @@ int main(int argc, char** argv) {
         else if (robu_auto) {
             static const char* AUTO_TEXT[6] = {"", "driving", "obstacle: stopping", "scanning for open space",
                                                "turning", "backing up"};
-            snprintf(title, sizeof(title), "ROBU AVOIDING OBSTACLES: %s  obstacle %s  (LB / o: back to remote control)",
+            snprintf(title, sizeof(title), "ROBU AVOIDING OBSTACLES: %s  obstacle %s  (RT / o: back to remote control)",
                      AUTO_TEXT[robu_auto >= 1 && robu_auto <= 5 ? robu_auto : 1],
                      robu_dist < 0 ? "none" : (std::to_string((int)robu_dist) + " cm").c_str());
         } else if (auto_req)
@@ -1607,14 +1615,22 @@ int main(int argc, char** argv) {
 
         // labels for the bars, the lights and the Help button
         {
-            int mode = link && robu_auto ? 2 : auto_req ? 1 : 0;
+            // the driving mode's badge: 0 remote control, 1/2 obstacle avoidance starting/on, 3/4 Find
+            // Mickey starting/on; and each mode's chip (0 off, 1 asked for, 2 on)
+            int mode = link && robu_auto ? 2 : auto_req ? 1 : seek_req ? (seek_code ? 4 : 3) : 0;
+            PanelModes pm;
+            pm.follow = follow.on ? 2 : 0;
+            pm.find = seek_req ? (seek_code ? 2 : 1) : 0;
+            pm.floor = floor_on ? 2 : 0;
+            pm.avoid = link && robu_auto ? 2 : auto_req ? 1 : 0;
             std::string obstacle = !link ? "--" : robu_dist < 0 ? "none" : std::to_string((int)lround(robu_dist)) + " cm";
             std::string pk = std::string(kk) + spd + "|" + bal + "|" + obstacle + "|" + std::to_string(ipan) + "|" +
                              std::to_string(itilt) + "|" + std::to_string(pad.gc != nullptr) + std::to_string((int)link) +
-                             std::to_string(mode);
+                             std::to_string(mode) + std::to_string(pm.follow) + std::to_string(pm.find) +
+                             std::to_string(pm.floor) + std::to_string(pm.avoid);
             if (panel_t.stale(pk)) {
                 panel_t.c.reset(PANEL_W, WHEELS_Y, k, with_alpha(INK, 0), true);
-                draw_panel_text(panel_t.c, spd, bal, obstacle, ipan, itilt, pad.gc != nullptr, link, mode);
+                draw_panel_text(panel_t.c, spd, bal, obstacle, ipan, itilt, pad.gc != nullptr, link, mode, pm);
                 panel_t.upload(ren);
             }
             panel_t.draw(ren, ox, 0, PANEL_W, WHEELS_Y);

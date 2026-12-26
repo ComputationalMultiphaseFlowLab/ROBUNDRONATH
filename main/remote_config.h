@@ -29,8 +29,9 @@ static const char* DIR_NAME[5] = {"STOP", "FORWARD", "LEFT", "RIGHT", "BACKWARD"
 static const int VIDEO_PORT = 2000;          // client.exe on ROBU streams here (UDP)
 static const int VIDEO_W = 640, VIDEO_H = 480;   // the video shown at least this big, and
 static const int VIDEO_MAX_H = 1080;            // as big as the screen allows, up to this tall
-static const int PANEL_W = 460, PANEL_H = 356;
-static const int WHEELS_Y = 298, WHEELS_H = 58;   // wheel speed strip at the bottom of the panel
+static const int MODES_Y = 302, MODES_H = 22;    // the modes' row (LB LT RB RT), under the controls
+static const int WHEELS_Y = 328, WHEELS_H = 58;   // wheel speed strip at the bottom of the panel
+static const int PANEL_W = 460, PANEL_H = WHEELS_Y + WHEELS_H;
 static const double WHEEL_SCALE_MIN = 30;       // wheel bars' full scale at least (hand turning ~20)
 static const int HUD_H = 62;                    // translucent telemetry band at the bottom of the video
 static const int STATS_H = 314;                 // system panel (x / gamepad X) below the controls
