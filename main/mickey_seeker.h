@@ -201,6 +201,7 @@ public:
     }
     // the head is this one's to aim (pan, tilt); else Follow Mickey's
     bool owns_head() const { return head_mine_; }
+    double heading() const { return heading_; }   // ROBU's encoder heading (degrees, left +; for the ride log)
     // ROBU not turning or driving (Follow Mickey's stuck-camera check is only right then)
     bool body_still() const { return st_ == LOOK || st_ == ARRIVED || st_ == REACQUIRE; }
     void view(const DollView& in) {

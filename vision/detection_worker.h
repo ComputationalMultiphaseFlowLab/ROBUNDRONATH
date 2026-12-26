@@ -34,6 +34,7 @@ struct DetectionWorker {
     bool mickey_done = false;       // guarded by mutex: zoom_found holds the Mickey model's boxes
     cv::Rect zoom_roi, zoom_done;   // guarded by mutex: asked for; looked at with zoom_found
     std::vector<Detection> zoom_found;   // guarded by mutex
+    uint64_t results = 0;           // guarded by mutex: detection passes finished (the ride log's row key)
 
     void start(VideoReceiver& video, const std::string& object_txt) {
         running = true;
@@ -80,6 +81,7 @@ struct DetectionWorker {
                 zoom_done = zoom ? roi : cv::Rect();
                 mickey_done = mk;
                 ms = took;
+                results++;
             }
         });
     }

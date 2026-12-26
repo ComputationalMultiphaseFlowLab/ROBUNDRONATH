@@ -207,6 +207,8 @@ int main(int argc, char** argv) {
     bool show_video = false, detecting = false;
     std::string dir = exe_dir();
     RideLog ride;   // recording of the drive, on this computer only (ride_log.h); r: on / off
+    if (const char* fm = getenv("ROBU_FRAME_MS")) ride.frame_ms = std::max(30, atoi(fm));   // saved frames' spacing
+    unsigned long long ride_pass = 0;   // the last detection pass written to the ride log
     WheelLog wheel_log(dir + "/ride_logs");   // every wheel sample, always (wheel_log.h): net thread only
     int ox = 0, win_w = PANEL_W, win_h = PANEL_H;   // the control panel sits right of the video
     int vid_w = VIDEO_W, vid_h = VIDEO_H;            // the video's size in the window (see below)
@@ -1150,8 +1152,10 @@ int main(int argc, char** argv) {
                 if (detecting && detection.enabled) {
                     double ms;
                     std::vector<Detection> follow_found;   // the whole frame's boxes and the magnified look's
+                    unsigned long long pass;
                     {
                         std::lock_guard<std::mutex> lock(detection.mutex);
+                        pass = detection.results;
                         video_found = detection.found;
                         ms = detection.ms;
                         if (detection.mickey_done) {   // the Mickey model's boxes alone: it knows the doll
@@ -1207,6 +1211,33 @@ int main(int argc, char** argv) {
                             pan = seeker.pan;
                             tilt = seeker.tilt;
                         }
+                    }
+                    if (ride.on() && follow.on && pass != ride_pass) {   // each new detection pass, for analysis
+                        ride_pass = pass;
+                        std::string boxes;
+                        char b[64];
+                        for (const Detection& d : follow_found) {
+                            if (d.coco != FollowTarget::COCO_CLASS) continue;
+                            snprintf(b, sizeof(b), "%s%.3f:%d:%d:%d:%d", boxes.empty() ? "" : ";", d.score, d.box.x,
+                                     d.box.y, d.box.width, d.box.height);
+                            boxes += b;
+                        }
+                        bool cut;
+                        unsigned mt = 0, ht = 0;
+                        double mp = 90, mtl = 90, hpn = 90, hd = -1;
+                        follow.last_sighting(mt, mp, mtl);
+                        follow.last_hint(ht, hpn, hd);
+                        double fl = follow.fill(frame_w, frame_h, cut);
+                        int phase = -1;
+                        double heading = 0;
+                        if (seek_req) {
+                            std::lock_guard<std::mutex> lock(av_mutex);
+                            phase = seeker.code();
+                            heading = seeker.heading();
+                        }
+                        ride.mickey(now, pass, zoom_shown.area() > 0, zoom_shown, boxes, follow.seen(now, SEEK_SEEN_MS),
+                                    follow.seen_count(now, 1000), follow.distance_cm(), fl, mt, mp, mtl, ht, hpn, hd,
+                                    (int)lround(pan), (int)lround(tilt), phase, heading);
                     }
                     {
                         std::lock_guard<std::mutex> lock(detection.mutex);

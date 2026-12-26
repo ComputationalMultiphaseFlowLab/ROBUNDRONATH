@@ -11,6 +11,10 @@
 //   frames/      camera frames as JPEG, FRAME_MS apart, named by milliseconds since the start
 //   system.csv   ROBU's Pi once a second: CPU, temperature, under-voltage bits, Wi-Fi
 //   events.csv   key presses that change modes, calibration samples, messages
+//   mickey.csv   per detection pass while Follow / Find Mickey is on: the look (whole frame or the
+//                magnified one, its crop), the Mickey model's boxes (score:x:y:w:h, frame pixels;
+//                ';'-joined), what Follow Mickey made of them, the far-box hint, the head, and
+//                Find Mickey's phase and encoder heading
 // t_ms in every file: milliseconds since the recording started (the same clock everywhere).
 // Frames are written on a background thread so the remote never waits for the disk.
 #ifndef RIDE_LOG_H
@@ -31,7 +35,8 @@
 
 class RideLog {
 public:
-    static const unsigned FRAME_MS = 333;   // about 3 frames a second (~25 MB a minute)
+    static const unsigned FRAME_MS = 333;   // about 3 frames a second (~25 MB a minute); ROBU_FRAME_MS
+    unsigned frame_ms = FRAME_MS;           // (environment) sets it: 100 is ~10 a second, ~75 MB a minute
 
     ~RideLog() { stop(); }
     bool on() const { return drive_ != nullptr; }
@@ -55,7 +60,9 @@ public:
                                    "rows,ranges,blocked,verified");
         system_ = open("system.csv", "t_ms,cpu_pct,temp_c,throttled,wifi_dbm,arm_mhz,core_v");
         events_ = open("events.csv", "t_ms,event");
-        if (!drive_ || !floor_ || !system_ || !events_) { stop(); return false; }
+        mickey_ = open("mickey.csv", "t_ms,pass,look,roi_x,roi_y,roi_w,roi_h,boxes,seen,count,dist_cm,fill,meas_ms,meas_pan,"
+                                     "meas_tilt,hint_ms,hint_pan,hint_dist_cm,head_pan,head_tilt,seek_phase,seek_heading");
+        if (!drive_ || !floor_ || !system_ || !events_ || !mickey_) { stop(); return false; }
         t0_ = now_ms;
         next_frame_ = 0;
         running_ = true;
@@ -72,7 +79,7 @@ public:
             cv_.notify_all();
             writer_.join();
         }
-        for (FILE** f : {&drive_, &floor_, &system_, &events_})
+        for (FILE** f : {&drive_, &floor_, &system_, &events_, &mickey_})
             if (*f) { fclose(*f); *f = nullptr; }
     }
     unsigned t(unsigned now_ms) const { return now_ms - t0_; }
@@ -117,6 +124,19 @@ public:
                     valid, learning, calibrated, horizon, k, nearest, ms, sonar, objects, surfaces, rows.c_str(),
                     ranges.c_str(), blocked.c_str(), verified.c_str());
     }
+    // one detection pass (see mickey.csv above); times in the remote's clock, written as t_ms (0: none)
+    void mickey(unsigned now, unsigned long long pass, bool zoom, const cv::Rect& roi, const std::string& boxes,
+                bool seen, int count, double dist, double fill, unsigned meas_t, double meas_pan, double meas_tilt,
+                unsigned hint_t, double hint_pan, double hint_dist, int head_pan, int head_tilt, int phase,
+                double heading)
+    {
+        if (!mickey_) return;
+        auto tt = [this](unsigned x) { return x ? (long)x - (long)t0_ : 0L; };
+        fprintf(mickey_, "%u,%llu,%s,%d,%d,%d,%d,%s,%d,%d,%.0f,%.3f,%ld,%.1f,%.1f,%ld,%.1f,%.0f,%d,%d,%d,%.1f\n", t(now),
+                pass, zoom ? "zoom" : "whole", roi.x, roi.y, roi.width, roi.height, boxes.c_str(), seen, count, dist,
+                fill, tt(meas_t), meas_pan, meas_tilt, tt(hint_t), hint_pan, hint_dist, head_pan, head_tilt, phase,
+                heading);
+    }
     void event(unsigned now, const char* fmt, ...)
     {
         if (!events_) return;
@@ -133,7 +153,7 @@ public:
     std::string frame(unsigned now, const cv::Mat& bgr)
     {
         if (!running_ || t(now) < next_frame_) return "";
-        next_frame_ = t(now) + FRAME_MS;
+        next_frame_ = t(now) + frame_ms;
         char name[32];
         snprintf(name, sizeof(name), "%08u.jpg", t(now));
         std::lock_guard<std::mutex> lock(mutex_);
@@ -144,12 +164,12 @@ public:
     }
     void flush()   // about once a second, so a crash loses little
     {
-        for (FILE* f : {drive_, floor_, system_}) if (f) fflush(f);
+        for (FILE* f : {drive_, floor_, system_, mickey_}) if (f) fflush(f);
     }
 
 private:
     std::string dir_;
-    FILE *drive_ = nullptr, *floor_ = nullptr, *system_ = nullptr, *events_ = nullptr;
+    FILE *drive_ = nullptr, *floor_ = nullptr, *system_ = nullptr, *events_ = nullptr, *mickey_ = nullptr;
     unsigned t0_ = 0, next_frame_ = 0;
     std::thread writer_;
     std::mutex mutex_;
