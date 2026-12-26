@@ -63,8 +63,14 @@
 //   Y / B              yes / no to the start questions; in the window Y turns the camera
 //                      on / off and B changes the overlays, as v
 //   Back               stop ROBU and quit RCBot3, as Esc
-//   Start, twice       restart ROBU, as F1
-//   LT + RT, held together for 1 s   shut ROBU down, as F2 twice
+//   Start              restart ROBU (its programs closed, its Pi rebooted, RCBot3 started again
+//                      and the remote reconnected), as F1
+//   Start, twice       close ROBU's programs, shut ROBU down and close the remote, as F1 twice
+//                      (or F2 twice)
+//   LT (keyboard n)    Find Mickey on / off: ROBU looks for the Mickey doll (head, then turning,
+//                      then roaming the room avoiding obstacles) and drives up to it until it
+//                      fills the camera's view (mickey_seeker.h; the drive controls are ignored
+//                      meanwhile)
 //   RT                 Follow Mickey on / off: the camera pans and tilts to keep the Mickey
 //                      doll (found by mickey.onnx, ROBU's own model, else as a COCO teddy bear)
 //                      in the middle of the video, and with no doll
@@ -145,6 +151,7 @@
 #include "../telemetry/wheel_log.h"
 #include "../telemetry/robu_status.h"
 #include "avoider.h"
+#include "mickey_seeker.h"
 #include "remote_config.h"
 #include "remote_input.h"
 #include "remote_canvas.h"
@@ -340,12 +347,12 @@ int main(int argc, char** argv) {
     printf("  up/down speed +/-25, 1-6 speed gears, left/right wheel balance, q reset balance\n");
     printf("  hold i k j l to move the camera, space centre,\n  c camera on/off, v overlays (objects / floor edges / both / none), f floor camera on/off\n");
     printf("  r ride recording on/off (saved on this computer, in %s/ride_logs)\n", dir.c_str());
-    printf("  x system panel on/off, h help (or click Help), o obstacle avoidance on/off\n");
+    printf("  x system panel on/off, h help (or click Help), o obstacle avoidance on/off, n Find Mickey on/off\n");
     printf("Gamepad (works with the window in the background too):\n");
     printf("  right stick drive (push further = faster, up to the set speed),\n  left stick camera (click: centre)\n");
-    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance (double press: straight lock), X system panel on/off,\n  Y camera on/off, B overlays, Back = Esc,\n  LB obstacle avoidance on/off, RB floor camera on/off\n");
-    printf("F1 or gamepad Start, pressed twice: restart ROBU (reboot, then reconnect)\n");
-    printf("F2 pressed twice, or gamepad LT + RT held 1 s: shut ROBU down (power off its Pi)\n");
+    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance (double press: straight lock), X system panel on/off,\n  Y camera on/off, B overlays, Back = Esc,\n  LB obstacle avoidance on/off, RB floor camera on/off,\n  RT Follow Mickey on/off, LT (key n) Find Mickey on/off (ROBU drives to the doll)\n");
+    printf("F1 or gamepad Start: restart ROBU (its programs closed, reboot, then reconnect)\n");
+    printf("F1 or Start twice, or F2 twice: close ROBU's programs, shut ROBU down, close the remote\n");
     printf("Gamepad A: help\n");
     printf(own_rcbot3 ? "Esc (or Back) or closing the window stops ROBU and quits RCBot3\n"
                       : "Esc (or Back) stops ROBU and quits RCBot3; closing the window only closes the remote\n");
@@ -380,6 +387,11 @@ int main(int argc, char** argv) {
     int sent_dir = -1, sent_speed = -1, sent_balance = 99, sent_pan = -1, sent_tilt = -1;
     bool sent_camera = false;
     bool auto_req = false, sent_auto = false;   // obstacle avoidance asked for (gamepad LB)
+    bool seek_req = false;                      // Find Mickey asked for (gamepad LT, n)
+    Uint32 seek_req_since = 0;
+    bool lt_down = false;                       // gamepad LT held (its press toggles Find Mickey)
+    bool follow_before_seek = false;            // Follow Mickey was on when Find Mickey started
+    unsigned seek_search_seen = 0;              // the seeker's last search request carried out
     bool wheel_lock = false, sent_lock = false;  // straight lock asked for (right stick double press, g)
     Uint32 rstick_last = 0;                     // the last right stick click (double press)
     int robu_lock = 0;                          // RCBot3's lock: 0 off, 1 on, 2 holding a straight drive
@@ -407,6 +419,12 @@ int main(int argc, char** argv) {
     int test_restarts = 0;
     bool test_cam_asked = false;
     if (test_secs) printf("Test run: obstacle avoidance for %u s, then the remote closes\n", test_secs);
+    // ROBU_SEEK_TEST=<seconds>: as ROBU_AUTO_TEST, for Find Mickey (it starts once the video runs)
+    const char* seek_env = getenv("ROBU_SEEK_TEST");
+    unsigned seek_secs = seek_env ? (unsigned)std::max(0, atoi(seek_env)) : 0;
+    unsigned seek_video_at = 0, seek_start_at = 0, seek_done = 0;
+    bool seek_cam_asked = false;
+    if (seek_secs) printf("Test run: Find Mickey for %u s, then the remote closes\n", seek_secs);
     // ROBU_FOLLOW=1: start with Follow Mickey on, and the camera on once ROBU is connected (as RT, Y)
     const char* follow_env = getenv("ROBU_FOLLOW");
     bool follow_env_cam = follow_env && strcmp(follow_env, "0") != 0;
@@ -423,30 +441,41 @@ int main(int argc, char** argv) {
     std::mutex net_mutex, av_mutex;
     std::deque<std::string> net_queue;      // packets for the main loop
     Avoider avoider;                        // under av_mutex
+    MickeySeeker seeker(avoider);           // Find Mickey (under av_mutex): roams with the avoider
     unsigned robu_clock = 0;                // ROBU's millis() in its last telemetry ...
     Uint32 robu_clock_at = 0;               // ... and when it arrived (under av_mutex)
-    std::atomic<bool> net_run{true}, brain_want{false};
+    std::atomic<bool> net_run{true}, brain_want{false}, seek_want{false};
     std::atomic<int> brain_code{0};         // the avoider's state for the panel: 0 off
+    std::atomic<int> seek_code{0};          // Find Mickey's phase for the panel: 0 off
     Uint32 body_moved_at = 0;               // ROBU last turned or backed up (main loop)
     avoider.log = [&](const char* text) {
         std::string t(text);
         while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
         ride.event(SDL_GetTicks(), "avoider: %s", t.c_str());
     };
+    seeker.log = [&](const char* text) {
+        std::string t(text);
+        while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
+        ride.event(SDL_GetTicks(), "%s", t.c_str());
+    };
     std::thread net([&] {
         unsigned bseq = 0, last_pings = 0;
         int last_done = -1;
         Uint32 last_tele = 0;
-        bool was_on = false, sent_on = false;
-        auto send_step = [&](Uint32 now) {   // under av_mutex
-            bool on = avoider.on();
-            char m[128];
-            int n = snprintf(m, sizeof(m), "ROBU3B %u %d %d %d %d %d %.1f %d %.1f %u", ++bseq, on ? avoider.goal : -1,
-                             avoider.dir, avoider.speed, avoider.balance, avoider.pan, avoider.limit_edges,
-                             avoider.coast_ms, avoider.stop_cm, robu_clock);
+        bool was_on = false, sent_on = false, seek_was = false;
+        auto send_step = [&](Uint32 now) {   // under av_mutex: Find Mickey's step, or the avoider's
+            bool seek = seeker.on(), on = seek || avoider.on();
+            int goal = seek ? seeker.goal : avoider.goal, dir = seek ? seeker.dir : avoider.dir,
+                spd = seek ? seeker.speed : avoider.speed, bal = seek ? seeker.balance : avoider.balance,
+                hp = seek ? seeker.pan : avoider.pan, ht = seek ? seeker.tilt : 90,
+                cms = seek ? seeker.coast_ms : avoider.coast_ms, code = seek ? 10 + seeker.code() : avoider.code();
+            double lim = seek ? seeker.limit_edges : avoider.limit_edges, scm = seek ? seeker.stop_cm : avoider.stop_cm;
+            char m[160];
+            int n = snprintf(m, sizeof(m), "ROBU3B %u %d %d %d %d %d %.1f %d %.1f %u %d %d", ++bseq, on ? goal : -1,
+                             dir, spd, bal, hp, lim, cms, scm, robu_clock, ht,
+                             seek ? (seeker.lock ? 1 : 0) | (seeker.loose_stop ? 2 : 0) : 0);
             for (int i = 0; i < (on ? 1 : 3); i++) send(sock, m, n, 0);   // "off" three times: it must arrive
-            ride.step(now, bseq, avoider.code(), avoider.dir, avoider.speed, avoider.balance, avoider.pan,
-                      on ? avoider.goal : -1, avoider.limit_edges, avoider.coast_ms, avoider.stop_cm);
+            ride.step(now, bseq, code, dir, spd, bal, hp, on ? goal : -1, lim, cms, scm);
             sent_on = on;
         };
         while (net_run) {
@@ -473,15 +502,32 @@ int main(int argc, char** argv) {
                         std::lock_guard<std::mutex> lock(av_mutex);
                         robu_clock = ms;
                         robu_clock_at = now;
-                        bool want = brain_want;
+                        bool want = brain_want, seek = seek_want;
                         if (!want) was_on = false;
-                        if (want && !avoider.on() && !was_on) {   // on (once per request: if it stops
+                        if (!seek) seek_was = false;
+                        if (seek && !seeker.on() && !seek_was) {   // as the avoider below (LT again starts it)
+                            last_done = dg;
+                            last_pings = pings;
+                            seeker.start(now, ms);
+                        }
+                        if (!seek && seeker.on()) seeker.stop("back to remote control");
+                        if (seeker.on()) {
+                            seek_was = true;
+                            bool fresh = pings != last_pings;
+                            last_pings = pings;
+                            if (dg >= 0 && dg != last_done) {
+                                last_done = dg;
+                                seeker.robu_done(dg, dw, now, ms);
+                            }
+                            seeker.step(now, ms, fresh, cm, ping_t, el, er, hp, d);
+                        }
+                        if (want && !seeker.on() && !avoider.on() && !was_on) {   // on (once per request: if it stops
                             last_done = dg;                        // itself, LB again starts it)
                             last_pings = pings;
                             avoider.start(ms);
                         }
-                        if (!want && avoider.on()) avoider.stop("back to remote control");
-                        if (avoider.on()) {
+                        if (!want && !seeker.on() && avoider.on()) avoider.stop("back to remote control");
+                        if (!seeker.on() && avoider.on()) {
                             was_on = true;
                             bool fresh = pings != last_pings;
                             last_pings = pings;
@@ -491,8 +537,9 @@ int main(int argc, char** argv) {
                             }
                             avoider.step(ms, fresh, cm, ping_t, el, er, hp, d);
                         }
-                        if (avoider.on() || sent_on) send_step(now);
-                        brain_code = avoider.on() ? avoider.code() : 0;
+                        if (seeker.on() || avoider.on() || sent_on) send_step(now);
+                        brain_code = !seeker.on() && avoider.on() ? avoider.code() : 0;
+                        seek_code = seeker.code();
                     }
                 }
                 std::lock_guard<std::mutex> lock(net_mutex);
@@ -501,6 +548,10 @@ int main(int argc, char** argv) {
             }
             if (last_tele && now - last_tele > (unsigned)AUTO_LINK_MS) {
                 std::lock_guard<std::mutex> lock(av_mutex);
+                if (seeker.on()) {
+                    seeker.stop("no telemetry from ROBU");
+                    seek_code = 0;
+                }
                 if (avoider.on()) {
                     avoider.stop("no telemetry from ROBU");
                     brain_code = 0;
@@ -536,8 +587,8 @@ int main(int argc, char** argv) {
     Uint32 robu_still_at = 0;                 // when that was reported
     int frame_w = VIDEO_W, frame_h = VIDEO_H;
     std::string video_info;
-    Uint32 triggers_since = 0;                // since when LT + RT are both held, 0 = not
-    bool triggers_fired = false;              // ... and the shutdown they asked for has started
+    Uint32 start_pending = 0;                 // Start / F1 pressed once: restart, unless pressed again soon
+    bool exit_after_off = false;              // close the remote once ROBU is shut down
     auto toggle_stats = [&] {
         stats_on = !stats_on;
         printf("System panel %s\n", stats_on ? "on" : "off");
@@ -547,7 +598,7 @@ int main(int argc, char** argv) {
     Restart* restart = new Restart;           // never freed: see Restart
     bool restarting = false;                  // a restart or shutdown is running
     bool robu_off = false;                    // ROBU was shut down: nothing is sent
-    Uint32 restart_armed = 0;                 // time of the first F1 / F2 press, 0 = none
+    Uint32 restart_armed = 0;                 // time of the first F2 press, 0 = none
     bool armed_shutdown = false;              // what that first press was for
 
     // restart (or reconnect after a shutdown), or shut down, now
@@ -569,35 +620,71 @@ int main(int argc, char** argv) {
         robu_off = false;
     };
 
-    // F1 / Start restart, F2 shut down: the first press arms, a second press of the same one
-    // within RESTART_CONFIRM_MS does it
-    auto request_power = [&](bool shutdown) {
-        Uint32 t = SDL_GetTicks();
-        if (restarting) return;
-        if (shutdown && robu_off) return;     // already off
-        if (!restart_armed || armed_shutdown != shutdown || t - restart_armed > RESTART_CONFIRM_MS) {
-            restart_armed = t ? t : 1;
-            armed_shutdown = shutdown;
-            if (shutdown)
-                printf("Press F2 again within %u s to SHUT DOWN ROBU (gamepad: hold LT + RT)\n",
-                       RESTART_CONFIRM_MS / 1000);
-            else
-                printf("Press F1 (or gamepad Start) again within %u s to %s\n",
-                       RESTART_CONFIRM_MS / 1000, robu_off ? "reconnect to ROBU once it is switched on"
-                                                           : "restart ROBU");
+    // close ROBU's programs, shut it down, then close the remote (Start / F1 twice, F2 twice)
+    auto shutdown_and_quit = [&] {
+        start_pending = 0;
+        restart_armed = 0;
+        if (robu_off) { running = false; return; }   // already off
+        if (restarting) {
+            printf("ROBU is restarting: shut down once it is back\n");
             fflush(stdout);
             return;
         }
-        power_now(shutdown);
+        printf("Closing ROBU's programs and shutting ROBU down; the remote closes then\n");
+        fflush(stdout);
+        exit_after_off = true;
+        power_now(true);
+    };
+    // gamepad Start / F1: once, restart ROBU (after START_DOUBLE_MS, in the main loop); twice
+    // within START_DOUBLE_MS, shut it down and close the remote
+    auto press_start = [&] {
+        Uint32 t = SDL_GetTicks();
+        if (start_pending && t - start_pending <= START_DOUBLE_MS) shutdown_and_quit();
+        else start_pending = t ? t : 1;
+    };
+    // F2: the first press arms, a second within RESTART_CONFIRM_MS shuts down (and closes the remote)
+    auto request_shutdown = [&] {
+        Uint32 t = SDL_GetTicks();
+        if (restarting) return;
+        if (!restart_armed || t - restart_armed > RESTART_CONFIRM_MS) {
+            restart_armed = t ? t : 1;
+            armed_shutdown = true;
+            printf("Press F2 again within %u s to SHUT DOWN ROBU and close the remote (gamepad: Start twice)\n",
+                   RESTART_CONFIRM_MS / 1000);
+            fflush(stdout);
+            return;
+        }
+        shutdown_and_quit();
     };
 
     // obstacle avoidance on / off (gamepad LB, key o)
+    std::function<void(const char*)> toggle_seek;
     auto toggle_auto = [&](const char* key) {
+        if (!auto_req && seek_req) toggle_seek(key);   // one or the other drives
         auto_req = !auto_req;
         auto_req_since = SDL_GetTicks();
         ride.event(auto_req_since, "obstacle avoidance %s (%s)", auto_req ? "on" : "off", key);
         if (auto_req) printf("Obstacle avoidance on (%s again: back to remote control)\n", key);
         else printf("Back to remote control\n");
+        fflush(stdout);
+    };
+    // Find Mickey on / off (gamepad LT, key n): it needs the camera and Follow Mickey
+    toggle_seek = [&](const char* key) {
+        if (!seek_req && auto_req) toggle_auto(key);
+        seek_req = !seek_req;
+        seek_req_since = SDL_GetTicks();
+        ride.event(seek_req_since, "find Mickey %s (%s)", seek_req ? "on" : "off", key);
+        if (seek_req) {
+            printf("Find Mickey on: ROBU looks for the doll and drives to it (%s again: back to remote control)\n", key);
+            follow_before_seek = follow.on;
+            if (!follow.on) follow.toggle(seek_req_since);
+            if (!camera) camera_on();
+        } else {
+            printf("Find Mickey off: back to remote control\n");
+            if (follow.on && !follow_before_seek) follow.toggle(SDL_GetTicks());
+            pan = 90;
+            tilt = 90;
+        }
         fflush(stdout);
     };
 
@@ -656,7 +743,7 @@ int main(int argc, char** argv) {
                 else if (b == SDL_CONTROLLER_BUTTON_BACK) { quit_robu = true; running = false; }
                 else if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) toggle_auto("LB");
                 else if (b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) toggle_floor();
-                else if (b == SDL_CONTROLLER_BUTTON_START) request_power(false);
+                else if (b == SDL_CONTROLLER_BUTTON_START) press_start();
                 else if (b == SDL_CONTROLLER_BUTTON_A || b == SDL_CONTROLLER_BUTTON_GUIDE) help_shown = !help_shown;
                 else {
                     printf("Gamepad button %s pressed (not used)\n",
@@ -715,8 +802,9 @@ int main(int argc, char** argv) {
                 else if (k == SDLK_o && !repeat) toggle_auto("o");
                 else if (k == SDLK_f && !repeat) toggle_floor();
                 else if (k == SDLK_r && !repeat) toggle_recording();
-                else if (k == SDLK_F1) request_power(false);
-                else if (k == SDLK_F2) request_power(true);
+                else if (k == SDLK_n && !repeat) toggle_seek("n");
+                else if (k == SDLK_F1 && !repeat) press_start();
+                else if (k == SDLK_F2 && !repeat) request_shutdown();
             } else if (e.type == SDL_KEYUP) {
                 int d = key_direction(e.key.keysym.sym);
                 if (d) held.erase(std::remove(held.begin(), held.end(), d), held.end());
@@ -771,10 +859,26 @@ int main(int argc, char** argv) {
 
         // restart or shutdown in progress, or ROBU shut down: send nothing (RCBot3 is gone)
         if (restart_armed && now - restart_armed > RESTART_CONFIRM_MS) restart_armed = 0;
-        // gamepad RT pressed on its own: Follow Mickey on / off. Pressed while LT is held it starts
-        // the shutdown hold below instead, and toggles nothing
+        // Start pressed once and not again within START_DOUBLE_MS: restart ROBU (reconnect if it was off)
+        if (start_pending && now - start_pending > START_DOUBLE_MS) {
+            start_pending = 0;
+            if (restarting) printf("ROBU is already restarting\n");
+            else {
+                printf("Restarting ROBU (Start twice: shut it down and close the remote)\n");
+                power_now(false);
+            }
+            fflush(stdout);
+        }
+        // gamepad LT: Find Mickey on / off (F310: digital triggers, reported as trigger axes at full travel)
+        bool lt = pad.axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 0.5;
+        if (lt && !lt_down) toggle_seek("LT");
+        lt_down = lt;
+        // gamepad RT: Follow Mickey on / off (Find Mickey uses it: not while that runs)
         bool rt = pad.axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 0.5;
-        if (rt && !rt_down && pad.axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT) <= 0.5) {
+        if (rt && !rt_down && seek_req) {
+            printf("Follow Mickey is part of Find Mickey now (LT turns it off)\n");
+            fflush(stdout);
+        } else if (rt && !rt_down) {
             follow.toggle(now);
             ride.event(now, "follow Mickey %s (RT)", follow.on ? "on" : "off");
             printf("Follow Mickey %s\n", follow.on ? "on: the camera follows the doll (RT again: off)" : "off");
@@ -782,28 +886,6 @@ int main(int argc, char** argv) {
             fflush(stdout);
         }
         rt_down = rt;
-        // gamepad LT + RT held together for SHUTDOWN_HOLD_MS: shut ROBU down
-        // (F310: digital triggers, reported as trigger axes at full travel)
-        bool triggers = pad.axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 0.5 &&
-                        pad.axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 0.5;
-        if (!triggers) {
-            triggers_since = 0;
-            triggers_fired = false;
-        } else if (!triggers_since) {
-            triggers_since = now ? now : 1;
-            if (!restarting && !robu_off) {
-                printf("Keep holding LT + RT to shut ROBU down\n");
-                fflush(stdout);
-            }
-        } else if (!triggers_fired && now - triggers_since >= SHUTDOWN_HOLD_MS) {
-            triggers_fired = true;
-            if (!restarting && !robu_off) {
-                printf("LT + RT held: shutting ROBU down\n");
-                fflush(stdout);
-                help_shown = false;
-                power_now(true);
-            }
-        }
         if (restarting) {
             int st = restart->state;
             if (st == Restart::DONE || st == Restart::FAILED || st == Restart::OFF) {
@@ -811,11 +893,13 @@ int main(int argc, char** argv) {
                 if (st == Restart::OFF) {
                     robu_off = true;
                     own_rcbot3 = false;   // nothing left on ROBU to stop
+                    if (exit_after_off) running = false;
                 } else if (st == Restart::DONE) {
                     if (restart->started_rcbot3) own_rcbot3 = true;
                     printf("ROBU restarted: driving again\n");
                 } else if (restart->action == Restart::POWER_OFF) {
-                    printf("ROBU shutdown did not happen; the remote keeps trying to reach RCBot3\n");
+                    exit_after_off = false;
+                    printf("ROBU shutdown did not happen; the remote stays open and keeps trying to reach RCBot3\n");
                 } else {
                     printf("ROBU restart did not finish; the remote keeps trying to reach RCBot3\n");
                 }
@@ -832,6 +916,26 @@ int main(int argc, char** argv) {
             auto_req = false;
             printf("ROBU left obstacle avoidance (see its log): back to remote control\n");
             fflush(stdout);
+        }
+        if (seek_req && link_up && seek_code == 0 && now - seek_req_since > 1500) {
+            toggle_seek("ROBU");
+            printf("  (Find Mickey ended by itself: see above)\n");
+            fflush(stdout);
+        }
+        if (seek_secs) {
+            if (!camera && link_up && !seek_cam_asked) { camera_on(); seek_cam_asked = true; }
+            if (!seek_start_at && link_up && robu_cam == 1 && last_frame && now - last_frame < 500) {
+                if (!seek_video_at) seek_video_at = now;
+                if (now - seek_video_at > 3000) {
+                    seek_start_at = now;
+                    if (!seek_req) toggle_seek("test");
+                }
+            }
+            if (seek_start_at && !seek_done && now - seek_start_at > seek_secs * 1000) {
+                if (seek_req) toggle_seek("test end");
+                seek_done = now;
+            }
+            if (seek_done && now - seek_done > 1500) running = false;
         }
         if (test_secs) {
             if (!camera && link_up && !test_cam_asked) { camera_on(); test_cam_asked = true; }
@@ -882,10 +986,11 @@ int main(int argc, char** argv) {
                       stick_push(lx) > 0 || stick_push(ly) > 0 || keys[SDL_SCANCODE_I] ||
                       keys[SDL_SCANCODE_K] || keys[SDL_SCANCODE_J] || keys[SDL_SCANCODE_L];
         wait_ms = moving ? 4 : (int)std::max<Sint32>(1, (Sint32)HEARTBEAT_MS - (Sint32)(now - last_send));
-        if (triggers_since && !triggers_fired)   // wake when the hold is long enough
-            wait_ms = std::min(wait_ms, (int)std::max<Sint32>(1, (Sint32)(SHUTDOWN_HOLD_MS + 1) - (Sint32)(now - triggers_since)));
+        if (start_pending)   // wake when the second press is no longer coming
+            wait_ms = std::min(wait_ms, (int)std::max<Sint32>(1, (Sint32)(START_DOUBLE_MS + 1) - (Sint32)(now - start_pending)));
 
         brain_want = auto_req && !restarting && !robu_off;
+        seek_want = seek_req && !restarting && !robu_off;
         std::deque<std::string> packets;   // from the network thread (it answered telemetry already)
         {
             std::lock_guard<std::mutex> lock(net_mutex);
@@ -1046,27 +1151,59 @@ int main(int argc, char** argv) {
                     snprintf(info, sizeof(info), "video %.0f fps    detection %.0f ms    %zu objects",
                              video.fps(), ms, video_found.size());
                     // Follow Mickey: turn the camera toward the doll (sent with the next command).
-                    // Not during obstacle avoidance: the avoider owns the head then
+                    // Not during obstacle avoidance: the avoider owns the head then. Find Mickey
+                    // uses it to see the doll, and to aim the head when it does not itself
                     cv::Rect zr;
                     bool zoom = false;
-                    if (!auto_req && !robu_auto) {
+                    if (seek_req) {
+                        std::lock_guard<std::mutex> lock(av_mutex);
+                        if (seeker.search_req != seek_search_seen) {
+                            seek_search_seen = seeker.search_req;
+                            follow.restart_search(now);
+                        }
+                    }
+                    if (seek_req || (!auto_req && !robu_auto)) {
+                        follow.max_height_cm = seek_req ? SEEK_MAX_HEIGHT_CM : 0;   // the doll on the floor or in a hand
                         follow.update(follow_found, frame_w, frame_h, floor_cal.f, now, pan, tilt,
                                       CAMERA_TILT_DOWN_MAX);
-                        follow.frame(frame, now);   // does the picture turn with the head? (servo power)
+                        bool still = true;
+                        if (seek_req) {
+                            std::lock_guard<std::mutex> lock(av_mutex);
+                            still = !seeker.on() || seeker.body_still();
+                        }
+                        if (still) follow.frame(frame, now);   // does the picture turn with the head? (servo power)
                         zoom = follow.zoom(now, frame_w, frame_h, floor_cal.f, zr);
+                    }
+                    if (seek_req) {
+                        DollView v;
+                        v.at = now ? now : 1;
+                        v.seen = follow.seen(now, SEEK_SEEN_MS);
+                        v.count = follow.seen_count(now, 1000);
+                        v.dist = follow.distance_cm();
+                        v.fill = follow.fill(frame_w, frame_h, v.cut);
+                        v.head_pan = pan;
+                        v.head_tilt = tilt;
+                        v.passes = follow.search_passes();
+                        follow.last_sighting(v.meas_t, v.meas_pan, v.meas_tilt);
+                        std::lock_guard<std::mutex> lock(av_mutex);
+                        seeker.view(v);
+                        if (seeker.on() && seeker.owns_head()) {   // its aim: where the head is going
+                            pan = seeker.pan;
+                            tilt = seeker.tilt;
+                        }
                     }
                     {
                         std::lock_guard<std::mutex> lock(detection.mutex);
                         detection.zoom_on = zoom;
                         detection.zoom_roi = zr;
-                        detection.mickey_on = follow.on && !auto_req && !robu_auto;
+                        detection.mickey_on = follow.on && (seek_req || (!auto_req && !robu_auto));
                     }
                 } else {
                     snprintf(info, sizeof(info), "video %.0f fps", video.fps());
                 }
                 video_info = info;   // drawn at the top, over the video
                 video_info += std::string("    overlay: ") + OVERLAY_NAME[overlay];
-                std::string fs = follow.status(now, camera, auto_req || robu_auto);
+                std::string fs = follow.status(now, camera, !seek_req && (auto_req || robu_auto));
                 if (!fs.empty()) video_info += "    " + fs;
                 upload(frame);
                 // floor camera: where the floor ends; learn the calibration; send the distances
@@ -1203,13 +1340,13 @@ int main(int argc, char** argv) {
                  stats_on ? stats_version : 0u, (int)help_shown, (int)stats_on, (int)sys_ok, (int)lround(sys.cpu), (int)sys.ram_used,
                  (int)lround(sys.temp * 10), sys.wifi_dbm, (int)(sys.uptime / 60), sys.throttled,
                  restarting ? (int)restart->state : robu_off ? 99 : 0,
-                 restart_armed ? (armed_shutdown ? 2 : 1) : (triggers_since && !triggers_fired && !restarting && !robu_off) ? 3 : 0,
+                 restart_armed ? (armed_shutdown ? 2 : 1) : start_pending ? 3 : 0,
                  dir, speed, drive_speed, (int)held.empty(), stick_dir != 0, balance, (int)link,
                  link ? (int)robu_dist : -2, robu_dir, robu_left, robu_right, ipan, itilt,
                  (int)camera, robu_cam, pad.gc != nullptr, (int)show_video,
                  link ? (int)lround(wheel_left * 10) : -9, link ? (int)lround(wheel_right * 10) : -9);
-        snprintf(shown_now + strlen(shown_now), sizeof(shown_now) - strlen(shown_now), " a%d%d k%d%d%d",
-                 robu_auto, (int)auto_req, (int)wheel_lock, robu_lock, (int)lround(robu_lock_edges));
+        snprintf(shown_now + strlen(shown_now), sizeof(shown_now) - strlen(shown_now), " a%d%d m%d%d k%d%d%d",
+                 robu_auto, (int)auto_req, (int)seek_code, (int)seek_req, (int)wheel_lock, robu_lock, (int)lround(robu_lock_edges));
         bool changed = exposed || strcmp(shown_now, last_shown) != 0;
         if (!new_frame && (now - last_render < RENDER_MS || (!changed && now - last_render < REDRAW_MS)))
             continue;
@@ -1235,15 +1372,20 @@ int main(int argc, char** argv) {
                      restart->action == Restart::POWER_OFF ? "shutting down" : "restarting",
                      Restart::text(restart->state));
         else if (robu_off)
-            snprintf(title, sizeof(title), "ROBU remote - ROBU is shut down (F1 / Start twice reconnects once it is on)");
-        else if (triggers_since && !triggers_fired)
-            snprintf(title, sizeof(title), "ROBU remote - keep holding LT + RT to SHUT DOWN ROBU");
+            snprintf(title, sizeof(title), "ROBU remote - ROBU is shut down (F1 / Start reconnects once it is on)");
         else if (restart_armed)
-            snprintf(title, sizeof(title), armed_shutdown ? "ROBU remote - press F2 again to SHUT DOWN ROBU"
-                                                          : "ROBU remote - press F1 / Start again to restart ROBU");
+            snprintf(title, sizeof(title), "ROBU remote - press F2 again to SHUT DOWN ROBU and close the remote");
+        else if (start_pending)
+            snprintf(title, sizeof(title), "ROBU remote - restarting ROBU... (Start again: SHUT DOWN and close)");
         else if (!link)
             snprintf(title, sizeof(title), "ROBU remote - no reply from %s - speed %s, balance %s",
                      host, spd, bal);
+        else if (seek_req && seek_code)
+            snprintf(title, sizeof(title), "ROBU FINDING MICKEY: %s  obstacle %s  (LT / n: back to remote control)",
+                     MickeySeeker::text(seek_code),
+                     robu_dist < 0 ? "none" : (std::to_string((int)robu_dist) + " cm").c_str());
+        else if (seek_req)
+            snprintf(title, sizeof(title), "ROBU remote - starting Find Mickey...");
         else if (robu_auto) {
             static const char* AUTO_TEXT[6] = {"", "driving", "obstacle: stopping", "scanning for open space",
                                                "turning", "backing up"};

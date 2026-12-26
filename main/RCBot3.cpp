@@ -60,8 +60,12 @@
 //                    (both wheels averaged, counted once the motors run its way), less the edges
 //                    coast_ms of the present speed will add; stop_cm > 0, driving ahead: it ends on
 //                    a reading under stop_cm from a head settled straight ahead. An ended step
-//                    keeps ROBU stopped until the next goal. Optional last field: the <ms> of the
-//                    telemetry the step answers (ROBU logs the decision loop's delay from it)
+//                    keeps ROBU stopped until the next goal. Optional: the <ms> of the telemetry
+//                    the step answers (ROBU logs the decision loop's delay from it), then <tilt>
+//                    (the head's tilt; else level) and <flags>: 1 the straight lock on a straight
+//                    drive, the balance steering it; 2 the stop_cm check with the head within
+//                    BRAIN_LOOSE_DEG of ahead, moving or not (Find Mickey's drive: the head follows
+//                    the doll)
 //   ROBU -> remote   "ROBU3T <dir> <pwm_left> <pwm_right> <distance_cm> <camera> <speed_left> <speed_right>
 //                    <tseq> <edges_left> <edges_right> <stalled> <auto> <pan> <tilt> <still_ms>"
 //                    distance -1 = no echo; camera 0 off, 1 streaming, 2 asked for but not running;
@@ -161,6 +165,7 @@ static const int CAMERA_TILT_DOWN_MAX = 129;  // lowest the camera may look (lar
 static const double BRAIN_HEAD_DEG_PER_S = 400;
 static const int BRAIN_TELEMETRY_MS = 20;   // telemetry this often meanwhile, and at once on each reading
 static const int BRAIN_SETTLE_MS = 60;      // a reading counts for ROBU's own stop from this long after the head stops
+static const double BRAIN_LOOSE_DEG = 12;   // ... or, with ROBU3B flag 2, with the head this close to ahead (moving or not)
 static const int CAMERA_LINK_MS  = 3000; // camera off when the remote has been silent this long
 static const int CAMERA_RETRY_MS = 5000; // if client.exe dies while wanted, start it again after this
 
@@ -519,6 +524,9 @@ int main(int argc, char** argv)
 	bool brain_on = false, goal_counting = false, goal_ended = false, tele_now = false;
 	unsigned brain_seq = 0, brain_rx = 0;
 	int brain_goal = -1, brain_dir = 0, brain_speed = 0, brain_balance = 0, brain_pan = 90, brain_coast_ms = 0;
+	int brain_tilt = 90;          // the head's tilt (Find Mickey; obstacle avoidance: level)
+	bool brain_lock = false;      // the straight lock on its straight drives (Find Mickey)
+	bool brain_loose = false;     // stop_cm with the head roughly ahead, moving or not (Find Mickey)
 	double brain_limit = 0, brain_stop_cm = 0;
 	long goal_el = 0, goal_er = 0, rate_e = 0;
 	unsigned rate_t = 0;
@@ -577,10 +585,10 @@ int main(int argc, char** argv)
 			buf[n] = 0;
 			if (!strncmp(buf, "ROBU3B ", 7)) {   // a step of the remote's obstacle avoidance
 				unsigned bseq, answers = 0;
-				int g, d, sp, bal, bp, cms;
+				int g, d, sp, bal, bp, cms, bt = 90, blk = 0;
 				double lim, scm;
-				int got = sscanf(buf, "ROBU3B %u %d %d %d %d %d %lf %d %lf %u", &bseq, &g, &d, &sp, &bal, &bp, &lim, &cms,
-				                 &scm, &answers);
+				int got = sscanf(buf, "ROBU3B %u %d %d %d %d %d %lf %d %lf %u %d %d", &bseq, &g, &d, &sp, &bal, &bp, &lim, &cms,
+				                 &scm, &answers, &bt, &blk);
 				if (got < 9) continue;
 				if (got == 10 && answers && now - answers < 5000) {   // the telemetry it answers: the loop's delay
 					loop_sum += now - answers;
@@ -608,6 +616,9 @@ int main(int argc, char** argv)
 				brain_speed = sp < 0 ? 0 : sp > WHEEL_MAX_SPEED ? WHEEL_MAX_SPEED : sp;
 				brain_balance = bal < -BRAIN_MAX_BALANCE ? -BRAIN_MAX_BALANCE : bal > BRAIN_MAX_BALANCE ? BRAIN_MAX_BALANCE : bal;
 				brain_pan = bp < 0 ? 0 : bp > 180 ? 180 : bp;
+				brain_tilt = got >= 11 ? (bt < 0 ? 0 : bt > CAMERA_TILT_DOWN_MAX ? CAMERA_TILT_DOWN_MAX : bt) : 90;
+				brain_lock = got >= 12 && (blk & 1);
+				brain_loose = got >= 12 && (blk & 2);
 				brain_limit = lim;
 				brain_coast_ms = cms < 0 ? 0 : cms > 500 ? 500 : cms;
 				brain_stop_cm = scm;
@@ -703,7 +714,8 @@ int main(int argc, char** argv)
 				if (brain_limit > 0 && goal_counting && done + edge_rate * brain_coast_ms / 1000.0 >= brain_limit)
 					why = 1;
 				else if (brain_stop_cm > 0 && brain_dir == 1 && fresh && mm >= 0 && mm < 5000 &&
-				         fabs(cam_pan - 90) < 2 && (int)(ping_t - head_still_since) >= BRAIN_SETTLE_MS &&
+				         (brain_loose ? fabs(cam_pan - 90) < BRAIN_LOOSE_DEG
+				                      : fabs(cam_pan - 90) < 2 && (int)(ping_t - head_still_since) >= BRAIN_SETTLE_MS) &&
 				         mm / 10.0 < brain_stop_cm) {
 					why = 2;
 					cout << "Something " << mm / 10 << " cm ahead: stopped" << endl;
@@ -720,7 +732,7 @@ int main(int argc, char** argv)
 			target_dir = goal_ended ? 0 : brain_dir;
 			target_speed = brain_speed;
 			target_pan = brain_pan;
-			target_tilt = 90;   // the sensor looks level
+			target_tilt = brain_tilt;   // obstacle avoidance: level, for the sensor
 			pi.wheel_balance = brain_balance;   // its steering and the encoders' trim
 			pi.balance_percent = true;          // in steps of 5% (avoider.h), not the remote's 5 PWM
 		} else {
@@ -817,7 +829,7 @@ int main(int argc, char** argv)
 		// (it holds the heading from the start of each straight drive; the balance then steers)
 		{
 			long el = encoder_edges(LEFT_ENCODER_PIN), er = encoder_edges(RIGHT_ENCODER_PIN);
-			bool use_lock = remote_lock && !brain_on && (cur_dir == 1 || cur_dir == 4) && cur_pwm > 0;
+			bool use_lock = (brain_on ? brain_lock : remote_lock) && (cur_dir == 1 || cur_dir == 4) && cur_pwm > 0;
 			if (use_lock && (!lock.active() || lock_dir != cur_dir)) {
 				lock.start(cur_dir, now, el, er);
 				lock_dir = cur_dir;
@@ -861,7 +873,7 @@ int main(int argc, char** argv)
 				wheel_er0 = er;
 				wheel_len = snprintf(wheel_msg, sizeof(wheel_msg), "ROBU3W %u %ld %ld", now, el, er);
 			}
-			int flags = (!remote_lock ? 0 : lock.active() ? 2 : 1) | (brain_on ? 4 : 0);
+			int flags = (!(brain_on ? brain_lock : remote_lock) ? 0 : lock.active() ? 2 : 1) | (brain_on ? 4 : 0);
 			wheel_len += snprintf(wheel_msg + wheel_len, sizeof(wheel_msg) - wheel_len, " %u,%d,%d,%d,%d,%ld,%ld,%d,%d",
 			                      now - wheel_t0, cur_dir, (int)cur_pwm, out_l, out_r, el - wheel_el0, er - wheel_er0,
 			                      pi.wheel_balance, flags);
@@ -914,7 +926,7 @@ int main(int argc, char** argv)
 			char msg[240];
 			int cam_state = camera_on ? 1 : want_camera ? 2 : 0;
 			int smm = sample_mm;
-			int lock_state = !remote_lock ? 0 : lock.active() ? 2 : 1;
+			int lock_state = !(brain_on ? brain_lock : remote_lock) ? 0 : lock.active() ? 2 : 1;
 			int len = snprintf(msg, sizeof(msg), "ROBU3T %d %d %d %.0f %d %.1f %.1f %u %ld %ld %d %d %.0f %.0f %u %u %u %.1f %u %d %d %d %.0f",
 			                   cur_dir,
 			                   l, r, distance, cam_state, wheel_speed_now(LEFT_ENCODER_PIN),

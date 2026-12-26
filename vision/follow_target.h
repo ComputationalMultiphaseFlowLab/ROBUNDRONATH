@@ -156,6 +156,11 @@ struct FollowTarget {
     };
 
     bool on = false;
+    // above this height (cm over the floor, from a box's direction and size-distance) a teddy bear is
+    // not the doll: something on a wall or a shelf (0: any height; Find Mickey sets it). Level is
+    // taken as tilt 90 (the camera looks a little higher: this errs toward believing a box)
+    double max_height_cm = 0;
+    static constexpr double CAMERA_HEIGHT_CM = 3.6;
 
     void toggle(unsigned now) {
         on = !on;
@@ -221,6 +226,11 @@ struct FollowTarget {
         for (const Detection& d : found) {
             if (d.coco != COCO_CLASS || d.score < TRACK_SCORE) continue;
             double cx = d.box.x + d.box.width / 2.0, cy = d.box.y + d.box.height / 2.0;
+            if (max_height_cm > 0) {
+                double up = 90 - (ht + std::atan((cy - frame_h / 2.0) / f) * 180 / M_PI);   // degrees above level
+                double dd = up > 0 ? size_distance(d.box, frame_w, frame_h, f) : -1;
+                if (dd > 0 && CAMERA_HEIGHT_CM + dd * std::tan(std::min(up, 80.0) * M_PI / 180) > max_height_cm) continue;
+            }
             double miss = std::hypot(cx - xp, cy - yp);
             if (!fresh && d.score < MIN_SCORE) continue;
             if (fresh && miss > gate) {
@@ -400,6 +410,34 @@ struct FollowTarget {
 
     const std::deque<Sighting>& sightings() const { return sightings_; }   // the last BUFFER_MS
     double distance_cm() const { return alive_ ? fd_.x : -1; }
+    // for Find Mickey (main/mickey_seeker.h): seen within ms; how many sightings in the last ms;
+    // the doll's direction (servo degrees, as pan / tilt); the last box's share of the frame
+    bool seen(unsigned now, unsigned ms) const { return alive_ && now - seen_at_ < ms; }
+    int seen_count(unsigned now, unsigned ms) const {
+        int n = 0;
+        for (auto it = sightings_.rbegin(); it != sightings_.rend() && now - VIDEO_DELAY_MS - it->t < ms; ++it) n++;
+        return n;
+    }
+    double doll_pan() const { return fp_.x; }
+    double doll_tilt() const { return ft_.x; }
+    // the last box: the larger of its width and height shares of the frame; cut: the frame cuts
+    // it on both opposite sides (top and bottom, or left and right): the doll overfills the view
+    double fill(int frame_w, int frame_h, bool& cut) const {
+        cut = false;
+        if (sightings_.empty() || frame_w <= 0 || frame_h <= 0) return 0;
+        const cv::Rect& b = sightings_.back().box;
+        cut = (b.y <= 3 && b.y + b.height >= frame_h - 3) || (b.x <= 3 && b.x + b.width >= frame_w - 3);
+        return std::max((double)b.width / frame_w, (double)b.height / frame_h);
+    }
+    // the last sighting as measured (no filter, no prediction): its frame's time, the doll's direction
+    bool last_sighting(unsigned& t, double& pan, double& tilt) const {
+        if (sightings_.empty()) return false;
+        const Sighting& s = sightings_.back();
+        t = s.t; pan = s.pan; tilt = s.tilt;
+        return true;
+    }
+    unsigned search_passes() const { return search_passes_; }   // whole searches finished
+    void restart_search(unsigned now) { searching_ = false; manual_at_ = now - MANUAL_PAUSE_MS; }   // afresh, from the head
     unsigned stalls() const { return stalls_; }   // times the camera was found not turning
     // did the camera turn as commanded? +1: the video showed the last commanded turn (within 2 s),
     // -1: it did not, or the camera is held as stuck, 0: no word (follow off, or the head has not
@@ -427,6 +465,7 @@ private:
     bool searching_ = false;               // the search: its directions in order, the next one,
     std::vector<std::pair<double, double>> search_;
     size_t search_i_ = 0;
+    unsigned search_passes_ = 0;
     unsigned search_moved_at_ = 0, manual_at_ = 0;   // when it last moved; the last move by hand
     unsigned zoom_i_ = 0;                  // the next tile for the magnified look
     double f_ = 0;                         // focal length (frame pixels), from the last update
@@ -515,6 +554,7 @@ private:
     bool search(unsigned now, double& pan, double& tilt, double tilt_max) {
         if (now - manual_at_ < MANUAL_PAUSE_MS) return false;
         if (!searching_ || search_i_ >= search_.size()) {   // (again) from here
+            if (searching_) search_passes_++;
             double sp = pan, st = tilt;
             if (!searching_ && alive_) { sp = fp_.x; st = ft_.x; }   // where the doll was going
             plan_search(sp, st, tilt_max);

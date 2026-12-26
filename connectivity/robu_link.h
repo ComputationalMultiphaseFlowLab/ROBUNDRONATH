@@ -121,8 +121,23 @@ static bool ssh_ok(const std::string& host, const std::string& command) {
     return status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-// Restart ROBU (F1 / gamepad Start, pressed twice): reboot its Pi over ssh, wait until it
-// is back, start RCBot3 again. Shut ROBU down (F2 twice / gamepad LT + RT held): power its Pi off.
+// The robot programs on ROBU: before a reboot or shutdown each is asked to quit (SIGTERM: it stops
+// its motors and camera and releases its pins), and given ROBU_STOP_WAIT_S to do so
+static const char* ROBU_PROGRAMS = "RCBot3.exe GETBALL.exe client.exe straight_cal.exe burst_cal.exe";
+static const int ROBU_STOP_WAIT_S = 6;
+static std::string robu_stop_programs() {
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd),
+             "p=$(pidof %s); [ -n \"$p\" ] && kill -TERM $p; "
+             "i=0; while [ $i -lt %d ] && pidof %s >/dev/null; do sleep 0.2; i=$((i+1)); done; "
+             "p=$(pidof %s); [ -n \"$p\" ] && kill -KILL $p; ",
+             ROBU_PROGRAMS, ROBU_STOP_WAIT_S * 5, ROBU_PROGRAMS, ROBU_PROGRAMS);
+    return cmd;
+}
+
+// Restart ROBU (gamepad Start / F1, once): close its programs, reboot its Pi over ssh, wait until
+// it is back, start RCBot3 again. Shut ROBU down (Start / F1 twice, F2 twice): close its programs,
+// power its Pi off (the remote then closes).
 // After a shutdown, a restart skips the reboot: it waits for ROBU to be switched on again.
 // On its own thread, so the window keeps responding. It is never freed: one still running
 // when the remote quits is simply abandoned.
@@ -162,7 +177,9 @@ struct Restart {
         if (action == POWER_OFF) {
             printf("Shutting ROBU down...\n");
             fflush(stdout);
-            if (!ssh_ok(host, "sync; (sleep 1; poweroff) >/dev/null 2>&1 &")) {
+            printf("Closing ROBU's programs...\n");
+            fflush(stdout);
+            if (!ssh_ok(host, robu_stop_programs() + "sync; (sleep 1; poweroff) >/dev/null 2>&1 &")) {
                 printf("Cannot reach ROBU over ssh to shut it down.\n");
                 fflush(stdout);
                 state = FAILED;
@@ -171,7 +188,7 @@ struct Restart {
             // the Pi is off when it stops answering ping-less ssh; give it time to halt
             std::this_thread::sleep_for(std::chrono::seconds(RESTART_DOWN_S));
             printf("ROBU is shut down: wait until its green light stops blinking, then switch\n"
-                   "off its power. To drive again: switch it on and press F1 (or Start) twice.\n");
+                   "off its power. To drive again: switch it on and start the remote.\n");
             fflush(stdout);
             state = OFF;
             return;
@@ -179,7 +196,7 @@ struct Restart {
         if (action == REBOOT) {
             printf("Restarting ROBU: rebooting its Pi...\n");
             fflush(stdout);
-            if (!ssh_ok(host, "sync; (sleep 1; reboot) >/dev/null 2>&1 &")) {
+            if (!ssh_ok(host, robu_stop_programs() + "sync; (sleep 1; reboot) >/dev/null 2>&1 &")) {
                 printf("Cannot reach ROBU over ssh to restart it.\n");
                 fflush(stdout);
                 state = FAILED;

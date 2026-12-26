@@ -41,7 +41,7 @@ RCBOT3: main/RCBot3.cpp build/gpio_pin.o build/motor.o $(ROBOT_HEADERS) motor/wh
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
 REMOTE: main/rc_remote3.cpp $(VIDEO_OBJS) build/floor_vision.o vision/floor_vision.h vision/follow_target.h vision/detection_worker.h \
-        connectivity/robu_link.h telemetry/ride_log.h telemetry/wheel_log.h telemetry/robu_status.h main/avoider.h \
+        connectivity/robu_link.h telemetry/ride_log.h telemetry/wheel_log.h telemetry/robu_status.h main/avoider.h main/mickey_seeker.h \
         main/remote_config.h main/remote_input.h main/remote_canvas.h main/remote_panels.h
 	$(CXX) -std=c++17 -O2 -Wall main/rc_remote3.cpp $(VIDEO_OBJS) build/floor_vision.o $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) -o rc_remote3.exe
 # tests on the Mac: replay recorded rides through the floor camera (ride_logs/<ride> [--search] [--dump dir]),

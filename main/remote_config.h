@@ -38,7 +38,7 @@ static const Uint32 SYSTEM_STALE_MS = 3500;     // system info older than this: 
 static const Uint32 PING_MS = 1000;             // round-trip delay measured this often
 static const int HELP_BTN_W = 64, HELP_BTN_H = 22;   // Help button, bottom right of the controls
 static const int HELP_BTN_X = PANEL_W - HELP_BTN_W - 30, HELP_BTN_Y = 273;
-static const Uint32 SHUTDOWN_HOLD_MS = 1000;    // gamepad LT + RT held this long: shut ROBU down
+static const Uint32 START_DOUBLE_MS = 500;      // gamepad Start / F1: a second press within this shuts ROBU down
 static const Uint32 RESTART_CONFIRM_MS = 3000;   // the second press must come within this
 
 // the folder rc_remote3.exe is in: its files (models, floor_cam.txt, ride_logs/) are found from there

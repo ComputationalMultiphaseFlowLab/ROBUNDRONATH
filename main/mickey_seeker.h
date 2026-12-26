@@ -1,0 +1,698 @@
+// Find Mickey (gamepad LT, key n), run on the remote's computer (rc_remote3) like obstacle
+// avoidance (avoider.h): ROBU looks for the Mickey doll, drives up to it until the doll fills the
+// camera's view, and then keeps following it. ROBU (RCBot3) carries out each motion step (ROBU3B)
+// with its encoders and ultrasonic sensor; the camera's view of the doll comes from Follow Mickey
+// (follow_target.h), which also aims the head at the doll whenever this does not hold the head.
+//
+// The head and the body never move at the same time: the head looks (ROBU still), then the body
+// moves (the head still). The head always tries first; the body turns only when the head cannot
+// keep the doll in view (turned far aside, or the doll gone from the frame and not found near
+// where it went). Turns are decided from the doll's last measured direction (not Follow Mickey's
+// predicting filter, which runs on while ROBU turns), taken once ROBU and the head are still.
+//   LOOK      stopped, the head searches its grid (5 pans x 3 tilts) for the doll
+//   SPIN      not found: the head ahead, then ROBU turns left SEEK_SPIN_DEG, then a QUICK look
+//             (4 head positions), SEEK_SPINS times (with the first look, all the way round)
+//   ROAM      still not found: obstacle avoidance at a calm speed (SEEK_ROAM_POWER), the head kept
+//             still while ROBU moves, looking all the while; every SEEK_ROAM_LOOK_MS a LOOK again
+//   ALIGN     the doll off to one side: the head turns to straight ahead (ROBU still), then ROBU
+//             spins toward the doll (head still), less the overshoot learned from earlier spins,
+//             then waits for a fresh view
+//   APPROACH  drive at it, the head held straight ahead at the doll's height, with the straight
+//             lock (wheel calibration), steered by the wheel balance from where the doll is in the
+//             picture (smoothed, with a dead band); slower the closer it is. The doll sliding down
+//             (or up) the picture: stop, tilt the head to it, go on. Ends when the doll fills the
+//             view. ROBU stops by itself on a close sonar reading. The doll lost at a side: ROBU
+//             turns after it at once
+//   REACQUIRE the doll left the frame: stop; Follow Mickey's head searches near where it went; not
+//             found in SEEK_TURN_TO_LOST_MS and it went off to a side: ROBU turns that way; the
+//             head's whole search done without it: turning round (SPIN)
+//   DETOUR    something in the way (the sensor reads well short of the doll's distance, or ROBU
+//             stopped itself on a close reading): obstacle avoidance for a while, then LOOK
+//   ARRIVED   the doll fills the view: ROBU stays and the head follows the doll; ROBU turns when
+//             the head has to look more than SEEK_HEAD_TURN_DEG aside, and drives after the doll
+//             when it stays smaller than SEEK_RESUME_FILL of the view
+// The doll's direction and size are smoothed over SEEK_FILTER_S and every reaction has a dead band
+// and a hold time, so a close doll's jittering box does not shake ROBU.
+#ifndef MICKEY_SEEKER_H
+#define MICKEY_SEEKER_H
+#include "avoider.h"
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <functional>
+#include <string>
+
+static const unsigned SEEK_SEEN_MS      = 350;   // the doll counts as in view if seen this recently
+static const int      SEEK_CONFIRM      = 3;     // ... and found for sure with this many sightings in a second
+static const double   SEEK_ALIGN_DEG    = 15;    // stopped, the doll further aside than this: turn to it
+static const double   SEEK_STRAY_DEG    = 25;    // driving, further than this: stop and line up again
+static const double   SEEK_STEER_DEG    = 3;     // one wheel balance step (5 PWM) per this many degrees aside
+static const int      SEEK_STEER_MAX    = 6;     // ... at most (30 PWM: about 15 degrees a second; the lock
+static const int      SEEK_STEER_MAX_CLOSE = 4;  //     holds the ratio), this close to the doll
+static const double   SEEK_STEER_BAND_DEG = 3;   // driving, the doll this close to ahead: no steering ...
+static const double   SEEK_STEER_BAND_CLOSE_DEG = 6;   // ... this, close to the doll (its box jitters more)
+static const unsigned SEEK_STEER_STEP_MS = 120;  // the steering changes one balance step at most this often
+static const double   SEEK_RETILT_DEG   = 13;    // driving, the doll this far above or below the picture's middle
+static const int      SEEK_RETILT_N     = 2;     // (this many sightings running; one box is noisy):
+static const double   SEEK_RETILT_LEAD_DEG = 4;  // stop and tilt the head to it (this much lower: it keeps sinking)
+static const double   SEEK_FAR_CM       = 150;   // the doll further than this: SEEK_FAST_POWER
+static const double   SEEK_MID_CM       = 80;    // ... than this: SEEK_MID_POWER; closer: SEEK_SLOW_POWER
+static const int      SEEK_FAST_POWER   = 470;
+static const int      SEEK_MID_POWER    = 445;
+static const int      SEEK_SLOW_POWER   = 425;   // the wheels start at 360-380; carpet stalls below ~420
+static const double   SEEK_ARRIVE_FILL  = 0.9;   // the doll's box this share of the view's width or height: there
+static const double   SEEK_CLOSE_CM     = 45;    // lost from view this close ...
+static const double   SEEK_CLOSE_FILL   = 0.6;   // ... or this big: it is right in front: there
+static const double   SEEK_RESUME_FILL  = 0.65;  // there, the doll smaller than this share of the view ...
+static const unsigned SEEK_RESUME_MS    = 400;   // ... this long: after it again
+static const double   SEEK_HEAD_TURN_DEG = 25;   // there, the head looking further aside than this ...
+static const unsigned SEEK_HEAD_TURN_MS = 300;   // ... this long: ROBU turns to it
+static const double   SEEK_MOVING_DEG_S = 20;    // ... or, the doll moving outward faster than this (degrees/s),
+static const double   SEEK_MOVING_TURN_DEG = 15; //     further aside than this
+static const double   SEEK_LEAD_S       = 0.5;   // turns aim where the moving doll will be this much later ...
+static const double   SEEK_LEAD_MAX_DEG = 30;    // ... at most this much further
+static const double   SEEK_FILTER_S     = 0.3;   // the doll's direction and size smoothed over this (jitter)
+static const double   SEEK_VEL_FILTER_S = 0.4;   // its sideways speed smoothed over this
+static const unsigned SEEK_VIDEO_LAG_MS = 250;   // after ROBU and the head stop: a frame from then has been analysed
+static const double   SEEK_MAX_DIST_CM  = 450;   // a "doll" further than this (a few pixels high) is not believed
+static const double   SEEK_MAX_HEIGHT_CM = 120;  // ... nor one higher than this over the floor (on the floor or
+                                                 // in a hand; the wall's round figure looks like a teddy bear)
+static const double   SEEK_STOP_CM      = 15;    // ROBU stops by itself on a reading under this (head ahead)
+static const double   SEEK_BLOCK_CM     = 50;    // a reading under this ...
+static const double   SEEK_BLOCK_MARGIN_CM = 25; // ... and this much short of the doll's distance: in the way
+static const unsigned SEEK_LOST_MS      = 400;   // driving, the doll unseen this long: stop ...
+static const unsigned SEEK_LOST_FAR_MS  = 1200;  // ... this, further than SEEK_FAR_CM (a small box comes and goes)
+static const unsigned SEEK_ARRIVED_LOST_MS = 400;    // there, unseen this long: it left at a side (or moving
+static const double   SEEK_EXIT_SIDE_DEG = 20;   //   out that way): ROBU turns after it at once; else REACQUIRE
+static const unsigned SEEK_TURN_TO_LOST_MS = 1500;   // the head not finding it this long: ROBU turns ...
+static const double   SEEK_LOST_SIDE_DEG = 25;   // ... if it went further aside than this
+static const unsigned SEEK_REACQUIRE_MS = 14000; // the head's search (its whole grid, from where the doll
+                                                 // went: 15 x 0.8 s) not finding it: turning round
+static const double   SEEK_OVERSHOOT_DEG = 6;    // a spin turns this much more than asked, to start with
+static const double   SEEK_OVERSHOOT_MAX_DEG = 20;   // (learned from each turn, each way: small spins
+                                                 // overshoot most, never reaching the speed RCBot3's
+                                                 // coasting estimate is for)
+static const double   SEEK_SPIN_DEG     = 60;
+static const int      SEEK_SPINS        = 3;
+static const int      SEEK_SPIN_TILT    = 95;    // the head while spinning (a little down: the doll is on the floor)
+static const int      SEEK_QUICK_N      = 4;
+static const int      SEEK_QUICK_PAN[SEEK_QUICK_N]  = {60, 120, 120, 60};
+static const int      SEEK_QUICK_TILT[SEEK_QUICK_N] = {80, 80, 108, 108};
+static const unsigned SEEK_DWELL_MS     = 800;   // each head position looked at this long (late video, detection)
+static const unsigned SEEK_LOOK_TAIL_MS = 900;   // a grid search done: its last position looked at this long
+static const unsigned SEEK_LOOK_MAX_MS  = 15000; // a LOOK gives up after this (its grid takes ~13 s; a weak
+                                                 // sighting restarts the grid without finishing a pass)
+static const int      SEEK_ROAM_POWER   = 450;   // roaming: obstacle avoidance's top power (it uses 490)
+static const unsigned SEEK_ROAM_LOOK_MS = 30000;
+static const unsigned SEEK_ROAM_MIN_MS  = 1000;  // roaming at least this long before a sighting counts
+static const unsigned SEEK_DETOUR_MIN_MS = 5000; // going round something at least this long ...
+static const unsigned SEEK_DETOUR_MAX_MS = 12000;// ... and at most this long
+static const unsigned SEEK_VIDEO_MS     = 1500;  // no view of the doll (found or not) this long: wait, stopped
+static const int      SEEK_TILT_MAX     = 129;   // RCBot3's CAMERA_TILT_DOWN_MAX
+
+// what the camera shows of the doll, from the main loop's Follow Mickey (remote's clock)
+struct DollView {
+    unsigned at = 0;          // when (0: never)
+    bool seen = false;        // seen within SEEK_SEEN_MS
+    int count = 0;            // sightings in the last second
+    double dist = -1;         // cm from its size, -1 unknown
+    double fill = 0;          // its box's share of the view (the larger of width and height)
+    bool cut = false;         // the view cuts its box on two opposite sides: it overfills the view
+    double head_pan = 90, head_tilt = 90;   // where Follow Mickey aims the head
+    unsigned passes = 0;      // Follow Mickey's whole searches so far
+    unsigned meas_t = 0;      // the last sighting as measured: its frame's time, the doll's direction
+    double meas_pan = 90, meas_tilt = 90;   // (servo degrees; pan larger = ROBU's left, tilt larger = down)
+};
+
+class MickeySeeker {
+public:
+    // ROBU's present step (ROBU3B), as Avoider's, plus the head's tilt and the straight lock
+    int dir = 0, speed = 0, balance = 0, pan = 90, tilt = 90, goal = 1, coast_ms = 0;
+    double limit_edges = 0, stop_cm = 0;
+    bool lock = false;
+    bool loose_stop = false;   // ROBU's sonar stop with the head roughly ahead, moving or not
+    unsigned search_req = 0;   // changed: Follow Mickey should start a fresh search from the head
+    std::function<void(const char*)> log;
+
+    explicit MickeySeeker(Avoider& av) : av_(av) {}
+    bool on() const { return st_ != OFF; }
+    // for the panel: 0 off, then the phases below
+    int code() const { return st_ == OFF ? 0 : waiting_ ? 11 : (int)st_; }
+    static const char* text(int c) {
+        static const char* T[12] = {"off", "stopping / head turning", "looking around", "turning to look",
+                                    "quick look", "turning to Mickey", "driving to Mickey",
+                                    "Mickey out of view: finding it", "with Mickey", "roaming",
+                                    "going round an obstacle", "waiting for video"};
+        return c >= 0 && c < 12 ? T[c] : "";
+    }
+    // the head is this one's to aim (pan, tilt); else Follow Mickey's
+    bool owns_head() const { return head_mine_; }
+    // ROBU not turning or driving (Follow Mickey's stuck-camera check is only right then)
+    bool body_still() const { return st_ == LOOK || st_ == ARRIVED || st_ == REACQUIRE || st_ == QUICK; }
+    void view(const DollView& in) {
+        DollView v = in;
+        if (v.dist > SEEK_MAX_DIST_CM) v.seen = false;   // too small to be the doll: something else
+        bool new_sighting = v.meas_t != v_.meas_t && v.seen;
+        v_ = v;
+        if (v.seen) {
+            last_seen_ = v.at;
+            last_fill_ = v.fill;
+            if (v.dist > 0) last_dist_ = v.dist;
+            else if (v.cut) last_dist_ = 0;   // overfilling: right there
+        }
+        // smoothed, from the measured sightings: the body is steered from these (not while a turn to
+        // the doll is under way: its direction is corrected by the turn once ROBU is still)
+        if (new_sighting && v.meas_t && !spin_check_) {
+            double b = v.meas_pan - 90;
+            last_b_ = b;
+            if (!filt_ok_ || v.meas_t - filt_at_ > 500) { bf_ = b; ff_ = v.fill; bvel_ = 0; filt_ok_ = true; }
+            else {
+                double dt = (v.meas_t - filt_at_) / 1000.0;
+                double a = 1 - exp(-dt / SEEK_FILTER_S), av = 1 - exp(-dt / SEEK_VEL_FILTER_S);
+                double prev = bf_;
+                bf_ += a * (b - bf_);
+                ff_ += a * (v.fill - ff_);
+                if (dt > 0) bvel_ += av * ((bf_ - prev) / dt - bvel_);   // degrees a second (left +)
+            }
+            filt_at_ = v.meas_t;
+        }
+    }
+    void start(unsigned now, unsigned rms) {
+        rms_ = rms;
+        say("on (LT again: off)\n");
+        rotated_ = false;
+        waiting_ = false;
+        last_seen_ = 0;
+        last_dist_ = -1;
+        last_fill_ = 0;
+        filt_ok_ = false;
+        spin_check_ = false;
+        begin_look(now);
+    }
+    void stop(const char* why) {
+        if (st_ == OFF) return;
+        if (av_.on()) av_.stop("Find Mickey off");
+        av_.max_power = AUTO_MAX_POWER;   // as obstacle avoidance (LB) wants it
+        av_.head_still_moving = false;
+        say("off: %s\n", why);
+        st_ = OFF;
+        dir = 0;
+        lock = false;
+        loose_stop = false;
+        head_mine_ = false;
+    }
+    // ROBU ended step g by itself: why 1 its edge limit, 2 something close ahead
+    void robu_done(int g, int why, unsigned now, unsigned rms) {
+        if (g != goal) return;
+        switch (st_) {
+        case ROAM: case DETOUR: av_.robu_done(av_.goal, why, rms); break;
+        case ALIGN: aligned(now); break;
+        case SPIN: rest(N_QUICK, now, true); break;
+        case APPROACH:
+            if (why == 1) rest(N_DECIDE, now, true);
+            else if (close(now)) arrive(now, "stopped by its sensor");
+            else {
+                say("something close ahead (the doll is %.0f cm away): going round it\n", last_dist_);
+                rest(N_DETOUR, now);
+            }
+            break;
+        default: break;
+        }
+    }
+    // each telemetry: rms ROBU's clock; fresh a new sonar reading cm (pinged at ping_t); el, er the
+    // encoders; head the head's pan; motor_dir the direction the motors run in
+    void step(unsigned now, unsigned rms, bool fresh, double cm, unsigned ping_t, long el, long er,
+              double head, int motor_dir) {
+        rms_ = rms;
+        hp_ = head;
+        av_.step(rms, fresh, cm, ping_t, el, er, head, motor_dir);   // also keeps its odometry going
+        odometry(now, el, er, motor_dir);
+        if (st_ == OFF) return;
+        // no word from the camera: hold still until it comes back, then look again
+        if (!v_.at || now - v_.at > SEEK_VIDEO_MS) {
+            if (!waiting_) {
+                say("no video: waiting (the camera: Y / c)\n");
+                if (av_.on()) av_.stop("Find Mickey: no video");
+                waiting_ = true;
+                rest(N_LOOK, now);
+            }
+            dir = 0;
+            since_ = now;   // the rest lasts until the video is back
+            return;
+        }
+        waiting_ = false;
+        unsigned in_state = now - since_;
+        if (!head_mine_) { pan = (int)lround(v_.head_pan); tilt = (int)lround(v_.head_tilt); }
+        switch (st_) {
+        case OFF: break;
+        case REST: {   // ROBU stopping, the head held; then the head to where it should be
+            dir = 0;
+            bool wheels = (in_state >= 60 && now - last_edge_ >= 100) || in_state >= 800;
+            if (!wheels) { pan = sent_pan_; tilt = sent_tilt_; break; }   // never the head while ROBU moves
+            if (!rest_keep_) head_mine_ = false;   // Follow Mickey's head again
+            else { pan = want_pan_; tilt = want_tilt_; }
+            if (!head_mine_ || fabs(hp_ - pan) <= 2) { if (!head_at_) head_at_ = now ? now : 1; }
+            else head_at_ = 0;
+            // and the video has seen it, where what comes next looks at the picture (a spin or a drive
+            // already decided does not wait for it)
+            unsigned lag = next_ == N_ALIGN || next_ == N_APPROACH || next_ == N_SPIN || next_ == N_DETOUR ? 0 : SEEK_VIDEO_LAG_MS;
+            bool head_ok = head_at_ && now - head_at_ >= lag;
+            if ((wheels && head_ok) || in_state >= 2500) rested(now);
+            break;
+        }
+        case LOOK:
+            dir = 0;
+            if (confirmed(now)) { decide(now); break; }
+            if (v_.passes != passes_at_ && !look_done_) look_done_ = now ? now : 1;
+            if ((look_done_ && now - look_done_ >= SEEK_LOOK_TAIL_MS) || in_state >= SEEK_LOOK_MAX_MS) after_look(now);
+            break;
+        case SPIN:   // the head held still
+            dir = 2;
+            speed = AUTO_TURN_POWER;
+            if (confirmed(now)) rest(N_DECIDE, now, true);
+            else if (in_state >= 3000) rest(N_QUICK, now, true);
+            break;
+        case QUICK:
+            dir = 0;
+            if (confirmed(now)) { decide(now); break; }
+            if (now - quick_at_ >= SEEK_DWELL_MS + (quick_i_ == 0 ? 300u : 0u)) {
+                if (++quick_i_ >= SEEK_QUICK_N) {
+                    if (++spins_ < SEEK_SPINS) start_spin(now);
+                    else roam(now);
+                    break;
+                }
+                quick_at_ = now;
+            }
+            pan = SEEK_QUICK_PAN[quick_i_];
+            tilt = SEEK_QUICK_TILT[quick_i_];
+            break;
+        case ALIGN:   // the head held still
+            dir = turn_deg_ > 0 ? 2 : 3;
+            speed = AUTO_TURN_POWER;
+            if (in_state >= 3000) aligned(now);
+            break;
+        case APPROACH: approach(now, fresh, cm, head); break;
+        case REACQUIRE:
+            dir = 0;
+            if (confirmed(now)) { decide(now); break; }
+            if (head_mine_ && in_state >= 500) {   // after a turn: the doll not straight ahead after all
+                head_mine_ = false;
+                search_req++;   // Follow Mickey searches from here, not from where it thought the doll went
+                passes_at_ = v_.passes;
+                look_done_ = 0;
+            } else if (!head_mine_ && !lost_turned_ && in_state >= SEEK_TURN_TO_LOST_MS && last_seen_ &&
+                       fabs(last_b_) > SEEK_LOST_SIDE_DEG) {
+                lost_turned_ = true;   // the head did not find it: ROBU turns where it went (once)
+                double b = last_b_ < -90 ? -90 : last_b_ > 90 ? 90 : last_b_;
+                say("Mickey went off %.0f degrees %s: turning that way\n", fabs(b), b > 0 ? "left" : "right");
+                align(now, b, 90);
+            } else {   // the head's search done (or long enough): not near; turning round, then roaming
+                if (!head_mine_ && v_.passes != passes_at_ && !look_done_) look_done_ = now ? now : 1;
+                if ((look_done_ && now - look_done_ >= SEEK_LOOK_TAIL_MS) || in_state >= SEEK_REACQUIRE_MS) {
+                    say("not found near where it was\n");
+                    rotated_ = false;
+                    after_look(now);
+                }
+            }
+            break;
+        case ARRIVED:   // ROBU still, the head following the doll
+            dir = 0;
+            if (!v_.seen) {
+                leave_since_ = turn_since_ = 0;
+                if (now - last_seen_ > SEEK_ARRIVED_LOST_MS) {
+                    double p = predicted();
+                    if (fabs(p) > SEEK_EXIT_SIDE_DEG) {   // it left at a side: after it at once
+                        p = p < -90 ? -90 : p > 90 ? 90 : p;
+                        say("Mickey went off %.0f degrees %s: turning after it\n", fabs(p), p > 0 ? "left" : "right");
+                        lost_turned_ = true;
+                        align(now, p, v_.meas_tilt);
+                    } else {
+                        say("Mickey out of view: finding it\n");
+                        reacquire(now);
+                    }
+                }
+                break;
+            }
+            if (!filt_ok_) break;   // no sighting since ROBU last moved: its smoothed values are old
+            if (!v_.cut && ff_ < SEEK_RESUME_FILL) {
+                if (!leave_since_) leave_since_ = now ? now : 1;
+                if (now - leave_since_ >= SEEK_RESUME_MS) {
+                    say("Mickey moved away (%.0f%% of the view%s): after it\n", 100 * ff_,
+                        v_.dist > 0 ? (", " + std::to_string((int)v_.dist) + " cm").c_str() : "");
+                    decide(now);
+                    break;
+                }
+            } else {
+                leave_since_ = 0;
+            }
+            {   // the head having to look far aside, or the doll moving out fast: ROBU turns, to where it is going
+                bool outward = bf_ * bvel_ > 0 && fabs(bvel_) > SEEK_MOVING_DEG_S && fabs(bf_) > SEEK_MOVING_TURN_DEG;
+                if (fabs(bf_) > SEEK_HEAD_TURN_DEG || outward) {
+                    if (!turn_since_) turn_since_ = now ? now : 1;
+                    if (now - turn_since_ >= SEEK_HEAD_TURN_MS) {
+                        double p = predicted();
+                        p = p < -90 ? -90 : p > 90 ? 90 : p;
+                        say("Mickey %.0f degrees %s%s: turning to it\n", fabs(p), p > 0 ? "left" : "right",
+                            outward ? " (moving)" : "");
+                        align(now, p, v_.meas_tilt);
+                    }
+                } else {
+                    turn_since_ = 0;
+                }
+            }
+            break;
+        case ROAM: case DETOUR: {
+            if (!av_.on()) { stop("obstacle avoidance stopped (see above)"); break; }
+            dir = av_.dir;
+            speed = av_.speed;
+            balance = av_.balance;
+            pan = av_.pan;
+            tilt = 90;   // the sensor level
+            limit_edges = av_.limit_edges;
+            coast_ms = av_.coast_ms;
+            stop_cm = av_.stop_cm;
+            lock = false;
+            if (av_.goal != av_goal_) { av_goal_ = av_.goal; goal++; }   // each of its steps one of ours
+            unsigned min_ms = st_ == ROAM ? SEEK_ROAM_MIN_MS : SEEK_DETOUR_MIN_MS;
+            if (in_state >= min_ms && confirmed(now)) {
+                av_.stop("Mickey seen");
+                say("Mickey seen%s\n", st_ == DETOUR ? " again" : "");
+                rest(N_DECIDE, now);
+            } else if (st_ == ROAM && in_state >= SEEK_ROAM_LOOK_MS) {
+                av_.stop("looking around for Mickey");
+                rest(N_LOOK, now);
+            } else if (st_ == DETOUR && in_state >= SEEK_DETOUR_MAX_MS) {
+                av_.stop("past the obstacle, looking for Mickey");
+                rest(N_LOOK, now);
+            }
+            break;
+        }
+        }
+        sent_pan_ = pan;
+        sent_tilt_ = tilt;
+    }
+
+private:
+    enum State { OFF, REST, LOOK, SPIN, QUICK, ALIGN, APPROACH, REACQUIRE, ARRIVED, ROAM, DETOUR };
+    enum Next { N_DECIDE, N_LOOK, N_QUICK, N_DETOUR, N_ARRIVED, N_ALIGN, N_APPROACH, N_SPIN };
+    Avoider& av_;
+    State st_ = OFF;
+    Next next_ = N_DECIDE;
+    unsigned since_ = 0, rms_ = 0, head_at_ = 0;
+    bool head_mine_ = false, waiting_ = false, rest_keep_ = false;
+    int sent_pan_ = 90, sent_tilt_ = 90, want_pan_ = 90, want_tilt_ = 90;   // the head: as last sent; after a stop
+    double hp_ = 90;   // the head's pan from the telemetry
+    DollView v_;
+    unsigned last_seen_ = 0;
+    double last_dist_ = -1, last_fill_ = 0;
+    // odometry (as Avoider's)
+    long prev_el_ = -1, prev_er_ = -1;
+    int motion_ = 1;
+    double heading_ = 0;
+    unsigned last_edge_ = 0;
+    // phases
+    bool rotated_ = false, after_align_ = false, lost_turned_ = false;
+    int spins_ = 0, quick_i_ = 0, av_goal_ = 0, block_n_ = 0;
+    unsigned passes_at_ = 0, look_done_ = 0, quick_at_ = 0, leave_since_ = 0, turn_since_ = 0;
+    double turn_deg_ = 0, approach_tilt_ = 90;
+    // the doll's measured direction (degrees from ahead, left +): the last one and smoothed; size smoothed
+    double last_b_ = 0, bf_ = 0, ff_ = 0, bvel_ = 0;   // and its sideways speed (ROBU still)
+    bool filt_ok_ = false;
+    unsigned filt_at_ = 0, steer_at_ = 0, retilt_t_ = 0;
+    int retilt_n_ = 0;
+    // spins: how much more each way turns than asked (right, left; learned), and the present one
+    double over_[2] = {SEEK_OVERSHOOT_DEG, SEEK_OVERSHOOT_DEG}, spin_from_ = 0, spin_asked_ = 0;
+    bool spin_check_ = false;
+
+    void say(const char* fmt, ...) const {
+        char text[600];
+        int n = snprintf(text, sizeof(text), "Find Mickey: ");
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(text + n, sizeof(text) - n, fmt, ap);
+        va_end(ap);
+        fputs(text, stdout);
+        fflush(stdout);
+        if (log) log(text);
+    }
+    static int clamp_tilt(double t) { return (int)lround(t < 10 ? 10 : t > SEEK_TILT_MAX ? SEEK_TILT_MAX : t); }
+    void enter(State s, unsigned now, bool head_mine) {   // each phase a new motion step for ROBU
+        st_ = s;
+        since_ = now;
+        goal++;
+        limit_edges = 0;
+        coast_ms = 0;
+        stop_cm = 0;
+        lock = false;
+        loose_stop = false;
+        balance = 0;
+        head_mine_ = head_mine;
+    }
+    // stop, and once the wheels are still, the head to pan / tilt if keep_head (else Follow
+    // Mickey's); done when both are still and the video has seen it
+    void rest(Next n, unsigned now, bool keep_head = false) {
+        next_ = n;
+        dir = 0;
+        head_at_ = 0;
+        rest_keep_ = keep_head;
+        want_pan_ = pan;          // where the head goes once ROBU is still ...
+        want_tilt_ = tilt;
+        pan = sent_pan_;          // ... held where it is till then
+        tilt = sent_tilt_;
+        enter(REST, now, true);
+    }
+    void odometry(unsigned now, long el, long er, int motor_dir) {
+        if (prev_el_ < 0 || el < prev_el_ || er < prev_er_) { prev_el_ = el; prev_er_ = er; last_edge_ = now; }
+        long dl = el - prev_el_, dr = er - prev_er_;
+        prev_el_ = el;
+        prev_er_ = er;
+        if (motor_dir) motion_ = motor_dir;
+        int sl = (motion_ == 2 || motion_ == 4) ? -1 : 1, sr = (motion_ == 3 || motion_ == 4) ? -1 : 1;
+        heading_ += AUTO_DEG_PER_EDGE / 2 * (sr * dr - sl * dl);
+        if (dl || dr) last_edge_ = now;
+    }
+    bool confirmed(unsigned now) const {
+        return v_.seen && v_.count >= SEEK_CONFIRM && now - v_.at < 500;
+    }
+    // the doll fills the view
+    bool there() const { return v_.seen && (v_.cut || v_.fill >= SEEK_ARRIVE_FILL); }
+    // it was right in front when last seen
+    bool close(unsigned now) const {
+        return last_seen_ && now - last_seen_ < 2500 &&
+               ((last_dist_ >= 0 && last_dist_ < SEEK_CLOSE_CM) || last_fill_ >= SEEK_CLOSE_FILL);
+    }
+    // the doll's direction now (left +): the last measured sighting if it is recent (ROBU and the head
+    // have been still since: REST waited for that), else the smoothed one
+    double bearing(unsigned now) const {
+        return v_.meas_t && now - v_.meas_t < 600 ? v_.meas_pan - 90 : bf_;
+    }
+    // where the doll will be (left +) by the time ROBU has turned: its last direction plus its motion
+    double predicted() const {
+        double lead = bvel_ * SEEK_LEAD_S;
+        lead = lead < -SEEK_LEAD_MAX_DEG ? -SEEK_LEAD_MAX_DEG : lead > SEEK_LEAD_MAX_DEG ? SEEK_LEAD_MAX_DEG : lead;
+        return last_b_ + lead;
+    }
+    void rested(unsigned now) {
+        filt_ok_ = false;   // ROBU (or the head) has moved: directions start afresh from new sightings
+        if (spin_check_) {  // a turn to the doll, now stopped: how far it really went
+            spin_check_ = false;
+            double turned = heading_ - spin_from_;   // left +
+            int side = turn_deg_ > 0;
+            if (turned * turn_deg_ > 0) {
+                double ex = fabs(turned) - spin_asked_;
+                over_[side] = 0.6 * over_[side] + 0.4 * ex;
+                over_[side] = over_[side] < 0 ? 0 : over_[side] > SEEK_OVERSHOOT_MAX_DEG ? SEEK_OVERSHOOT_MAX_DEG : over_[side];
+            }
+            last_b_ -= turned;   // where it went, seen from the new heading
+            say("turned %.0f degrees %s (wanted %.0f, asked %.0f; now expecting %.0f more)\n", fabs(turned),
+                turned > 0 ? "left" : "right", fabs(turn_deg_), spin_asked_, over_[side]);
+        }
+        switch (next_) {
+        case N_DECIDE: decide(now); break;
+        case N_LOOK: begin_look(now); break;
+        case N_QUICK: quick(now); break;
+        case N_DETOUR: detour(now); break;
+        case N_ARRIVED: enter(ARRIVED, now, false); leave_since_ = turn_since_ = 0; break;
+        case N_ALIGN: spin_to(now); break;
+        case N_APPROACH: drive(now); break;
+        case N_SPIN:
+            enter(SPIN, now, true);   // the head stays ahead
+            limit_edges = SEEK_SPIN_DEG / AUTO_DEG_PER_EDGE;
+            coast_ms = (int)lround(AUTO_TURN_COAST_S * 1000);
+            break;
+        }
+    }
+    // stopped: what next, from what the camera shows
+    void decide(unsigned now) {
+        bool after_align = after_align_;
+        after_align_ = false;
+        if (!confirmed(now)) {
+            if (after_align) { reacquire(now); head_mine_ = true; return; }   // the head held ahead a moment more
+            if (last_seen_ && now - last_seen_ < 2000) { reacquire(now); return; }
+            begin_look(now);
+            return;
+        }
+        lost_turned_ = false;
+        if (there()) { arrive(now, "it fills the view"); return; }
+        double b = bearing(now);
+        if (fabs(b) > SEEK_ALIGN_DEG) {
+            say("Mickey %.0f degrees %s%s: turning to it\n", fabs(b), b > 0 ? "left" : "right",
+                v_.dist > 0 ? (", " + std::to_string((int)v_.dist) + " cm").c_str() : "");
+            align(now, b, v_.meas_tilt);
+            return;
+        }
+        // the head straight ahead at the doll's height first (ROBU still), then drive
+        approach_tilt_ = clamp_tilt(v_.meas_tilt);
+        pan = 90;
+        tilt = (int)approach_tilt_;
+        rest(N_APPROACH, now, true);
+    }
+    // turn by b degrees (left +): the head straight ahead first (at head_tilt; ROBU still), then the spin
+    void align(unsigned now, double b, double head_tilt) {
+        turn_deg_ = b;
+        pan = 90;
+        tilt = clamp_tilt(head_tilt);
+        rest(N_ALIGN, now, true);
+    }
+    void spin_to(unsigned now) {
+        enter(ALIGN, now, true);   // the head stays at pan, tilt
+        // less what this way's spins have been overshooting (at least one edge's worth)
+        spin_asked_ = std::max(AUTO_DEG_PER_EDGE, fabs(turn_deg_) - over_[turn_deg_ > 0]);
+        spin_from_ = heading_;
+        spin_check_ = true;   // measured once ROBU is still again (rested)
+        limit_edges = spin_asked_ / AUTO_DEG_PER_EDGE;
+        coast_ms = (int)lround(AUTO_TURN_COAST_S * 1000);
+    }
+    // turned to the doll: it should be straight ahead now; a fresh view decides (the head held ahead)
+    void aligned(unsigned now) {
+        rest(N_DECIDE, now, true);
+        after_align_ = true;
+    }
+    void drive(unsigned now) {
+        say("driving to Mickey%s\n", v_.dist > 0 ? (" (" + std::to_string((int)v_.dist) + " cm)").c_str() : "");
+        enter(APPROACH, now, true);   // the head held: pan 90, tilt approach_tilt_
+        block_n_ = 0;
+        retilt_n_ = 0;
+        steer_at_ = now - SEEK_STEER_STEP_MS;
+        // ROBU ends the drive by itself a little short of the doll (a new step is sent then)
+        limit_edges = last_dist_ > 0 ? std::max(10.0, (last_dist_ - 20) * 10 / AUTO_MM_PER_EDGE) : 60;
+        stop_cm = SEEK_STOP_CM;
+    }
+    void reacquire(unsigned now) {
+        enter(REACQUIRE, now, false);   // Follow Mickey's head searches near where it went
+        passes_at_ = v_.passes;
+        look_done_ = 0;
+    }
+    void approach(unsigned now, bool fresh, double cm, double head) {
+        lock = true;   // straight from the wheel calibration; the balance steers
+        loose_stop = true;
+        stop_cm = SEEK_STOP_CM;
+        pan = 90;
+        tilt = (int)approach_tilt_;
+        if (there()) { dir = 0; arrive(now, "it fills the view"); return; }
+        if (!v_.seen) {
+            if (now - last_seen_ > (last_dist_ > SEEK_FAR_CM ? SEEK_LOST_FAR_MS : SEEK_LOST_MS)) {
+                dir = 0;
+                double p = predicted();
+                if (close(now)) arrive(now, "it was right in front when it left the view");
+                else if (fabs(p) > SEEK_EXIT_SIDE_DEG) {   // it left at a side: after it at once
+                    p = p < -90 ? -90 : p > 90 ? 90 : p;
+                    say("Mickey went off %.0f degrees %s: turning after it\n", fabs(p), p > 0 ? "left" : "right");
+                    lost_turned_ = true;
+                    align(now, p, v_.meas_tilt);
+                } else { say("Mickey out of view: stopping to find it\n"); rest(N_DECIDE, now, true); }
+                return;
+            }
+        } else {
+            double b = bf_;
+            if (fabs(b) > SEEK_STRAY_DEG) { say("Mickey %.0f degrees aside: lining up again\n", fabs(b)); rest(N_DECIDE, now, true); return; }
+            // up or down the picture: stop and tilt the head to it (the head never moves while ROBU does)
+            double dv = v_.meas_tilt - approach_tilt_;
+            if (v_.meas_t != retilt_t_) {   // each new sighting: still that far off?
+                retilt_t_ = v_.meas_t;
+                retilt_n_ = fabs(dv) > SEEK_RETILT_DEG ? retilt_n_ + 1 : 0;
+            }
+            if (now - v_.meas_t < 400 && retilt_n_ >= SEEK_RETILT_N) {
+                double t = clamp_tilt(v_.meas_tilt + (dv > 0 ? SEEK_RETILT_LEAD_DEG : 0));
+                if (fabs(t - approach_tilt_) >= 3) {
+                    approach_tilt_ = t;
+                    tilt = (int)t;
+                    rest(N_APPROACH, now, true);
+                    return;
+                }
+            }
+            // steer toward it: nothing inside the dead band (wider close up, where the box jitters),
+            // and one balance step at a time, so ROBU curves smoothly rather than wagging
+            double band = close(now) || (last_dist_ >= 0 && last_dist_ < SEEK_MID_CM) ? SEEK_STEER_BAND_CLOSE_DEG : SEEK_STEER_BAND_DEG;
+            double e = fabs(b) <= band ? 0 : b - (b > 0 ? band : -band);
+            int want = -(int)lround(e / SEEK_STEER_DEG);   // + : the left wheel faster: toward the right
+            int mx = band == SEEK_STEER_BAND_CLOSE_DEG ? SEEK_STEER_MAX_CLOSE : SEEK_STEER_MAX;
+            want = want < -mx ? -mx : want > mx ? mx : want;
+            if (want != balance && now - steer_at_ >= SEEK_STEER_STEP_MS) {
+                balance += want > balance ? 1 : -1;
+                steer_at_ = now;
+            }
+        }
+        double d = last_dist_;
+        speed = d < 0 ? SEEK_SLOW_POWER : d > SEEK_FAR_CM ? SEEK_FAST_POWER : d > SEEK_MID_CM ? SEEK_MID_POWER : SEEK_SLOW_POWER;
+        dir = 1;
+        // the sensor looks where the head does, ahead at the doll: a reading well short of the
+        // doll's distance is something in between (twice running; not when the doll itself is close)
+        if (fresh && !close(now) && fabs(head - 90) < 15 && cm > 0 && cm < AUTO_FAR_CM) {
+            double expect = last_dist_ > 0 ? last_dist_ : 1e9;
+            if (cm < SEEK_BLOCK_CM && cm < expect - SEEK_BLOCK_MARGIN_CM) block_n_++;
+            else block_n_ = 0;
+            if (block_n_ >= 2) {
+                say("something %.0f cm ahead, Mickey %.0f cm: going round it\n", cm, last_dist_);
+                rest(N_DETOUR, now);
+            }
+        }
+    }
+    void arrive(unsigned now, const char* why) {
+        say("at Mickey (%s; %.0f%% of the view)\n", why, 100 * last_fill_);
+        rest(N_ARRIVED, now);
+    }
+    void begin_look(unsigned now) {
+        enter(LOOK, now, false);
+        search_req++;
+        passes_at_ = v_.passes;
+        look_done_ = 0;
+    }
+    void after_look(unsigned now) {
+        if (!rotated_) {
+            rotated_ = true;
+            spins_ = 0;
+            say("not in view: turning to look round the room\n");
+            start_spin(now);
+        } else {
+            roam(now);
+        }
+    }
+    void start_spin(unsigned now) {   // the head ahead first (ROBU still), then the spin (head still)
+        pan = 90;
+        tilt = SEEK_SPIN_TILT;
+        rest(N_SPIN, now, true);
+    }
+    void quick(unsigned now) {
+        enter(QUICK, now, true);
+        quick_i_ = 0;
+        quick_at_ = now;
+        pan = SEEK_QUICK_PAN[0];
+        tilt = SEEK_QUICK_TILT[0];
+    }
+    void roam(unsigned now) {
+        say("not found: roaming the room (slowly, avoiding obstacles), looking\n");
+        avoid(ROAM, now);
+    }
+    void detour(unsigned now) { avoid(DETOUR, now); }
+    void avoid(State s, unsigned now) {
+        enter(s, now, true);
+        av_.max_power = SEEK_ROAM_POWER;
+        av_.head_still_moving = true;   // its head never moves while ROBU does
+        if (!av_.on()) av_.start(rms_);   // on ROBU's clock, as its steps
+        av_goal_ = av_.goal;
+        dir = 0;
+    }
+};
+
+#endif

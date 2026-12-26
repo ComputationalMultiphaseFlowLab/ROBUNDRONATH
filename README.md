@@ -7,7 +7,7 @@ ultrasonic sensor), driven from a Mac.
 
 | Folder | What is in it |
 |---|---|
-| `main/` | The programs: `rc_remote3.cpp` (the remote, on the Mac), `RCBot3.cpp` (on ROBU), `getball.cpp`; the remote's obstacle avoider, settings, input (gamepad, keys) and drawing (`remote_*.h`) |
+| `main/` | The programs: `rc_remote3.cpp` (the remote, on the Mac), `RCBot3.cpp` (on ROBU), `getball.cpp`; the remote's obstacle avoider (`avoider.h`), Find Mickey (`mickey_seeker.h`), settings, input (gamepad, keys) and drawing (`remote_*.h`) |
 | `motor/` | Motor driver and robot hardware: GPIO pins, motor PWM, wheel encoders, camera head servos (`servo.py`), the encoder straight lock (`wheel_lock.h`) |
 | `sensors/` | Sensor drivers: the ultrasonic distance sensor (`sonar.h`; RCBot3 and straight_cal) |
 | `vision/` | Computer vision: YOLOX object detection and its thread (`detection_worker.h`), Follow Mickey, floor vision, getball's ball finder; the models in `vision/models/` |
@@ -25,7 +25,7 @@ beside their run-time files (`wheel_cal.txt` on ROBU; `floor_cam.txt`, `ride_log
 
 | Program | Runs on | Build | What it does |
 |---|---|---|---|
-| `rc_remote3` | Mac | `make REMOTE` | The remote: keyboard or gamepad driving, ROBU's video with object detection, Follow Mickey, obstacle avoidance, floor camera, ride and wheel recordings, the straight lock. Starts RCBot3 on ROBU over ssh. |
+| `rc_remote3` | Mac | `make REMOTE` | The remote: keyboard or gamepad driving, ROBU's video with object detection, Follow Mickey (RT), Find Mickey (LT / n: ROBU searches the room and drives up to the doll, avoiding obstacles), obstacle avoidance, floor camera, ride and wheel recordings, the straight lock. Starts RCBot3 on ROBU over ssh. Gamepad Start: restart ROBU; Start twice: close ROBU's programs, shut it down and close the remote. |
 | `RCBot3` | ROBU | `make RCBOT3` | Takes the remote's commands: motors (ramping, watchdog, encoder straight lock), camera head, telemetry. |
 | `client` | ROBU | `make client` | Streams the camera to the remote (UDP, JPEG frames); RCBot3 starts it. |
 | `GETBALL` | ROBU | `make GETBALL` | Finds a ball with the camera and drives to it. |

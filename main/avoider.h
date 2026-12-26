@@ -112,6 +112,9 @@ public:
     // (both wheels averaged; for a turn less the coasting expected from coast_ms of its speed);
     // driving ahead, ROBU stops by itself when a reading straight ahead is under stop_cm
     int goal = 1, coast_ms = 0;
+    int max_power = AUTO_MAX_POWER;         // driving in the open (Find Mickey's roaming: slower)
+    bool head_still_moving = false;         // never turn the head while ROBU moves (Find Mickey): its
+                                            // glances aside and rolling looks stop ROBU first
     double limit_edges = 0, stop_cm = 0;
     std::function<void(const char*)> log;   // each message, also printed
     // ROBU ended step g by itself: why 1 its edge limit, 2 something close ahead
@@ -207,9 +210,10 @@ public:
             do_scan(now, fresh, cm, ping_t, head);
             break;
         case TURN: {
+            pan = 90;
+            if (head_still_moving && fabs(head - 90) > 2) { dir = 0; since = now; break; }   // the head ahead first
             dir = turn_goal > 0 ? 2 : 3;
             speed = AUTO_TURN_POWER;
-            pan = 90;
             double turned = fabs(heading - turn_from), rate = rate_edges * AUTO_DEG_PER_EDGE;
             if (turned + coast_k[turn_goal > 0] * rate >= fabs(turn_goal)) {
                 turned_at_stop = turned;
@@ -225,12 +229,19 @@ public:
             break;
         }
         case DRIVE:
+            if (head_still_moving && !glance && !probe && fabs(head - 90) > 2) {   // the head ahead first
+                dir = 0;
+                pan = 90;
+                since = now;   // the drive (and its stuck check) starts again from here
+                break;
+            }
             do_drive(now, fresh, cm, ping_t, el, er, head);
             break;
         case BACKUP:
+            pan = 90;
+            if (head_still_moving && fabs(head - 90) > 2) { dir = 0; since = now; break; }   // the head ahead first
             dir = 4;
             speed = AUTO_BACKUP_POWER;
-            pan = 90;
             balance = trim;
             if (backup_from - travel >= AUTO_BACKUP_MM || in_state >= 1200) rest(N_BACKED, now);
             break;
@@ -286,6 +297,17 @@ private:
     int cam_n = 0;
     unsigned cam_t = 0;
 
+    unsigned look_from = 0;   // when the present glance or rolling look began
+    // the head may look aside now: always, or (head_still_moving) once ROBU has stopped: till then it
+    // stops (the head held ahead), and drives on once the head is back ahead (step's DRIVE)
+    bool head_free(unsigned now)
+    {
+        if (!head_still_moving) return true;
+        dir = 0;
+        if ((now - last_edge >= (unsigned)AUTO_REST_MS && now - look_from >= 150) || now - look_from >= 1200) return true;
+        pan = 90;
+        return false;
+    }
     void enter(State s, unsigned now)   // each state is a new motion step for ROBU
     {
         st = s;
@@ -628,7 +650,7 @@ private:
         stop_cm = AUTO_STOP_CM + AUTO_REACT_S * rate_edges * AUTO_MM_PER_EDGE / 10;
         if (travel - drive_from >= 200) scans_in_row = 0;
         // stuck: powered but the wheels do not turn
-        if (now - since >= 400 && now - last_edge >= (unsigned)AUTO_STUCK_MS) {
+        if (now - since >= 400 && now - last_edge >= (unsigned)AUTO_STUCK_MS && !(head_still_moving && (glance || probe))) {
             say("Stuck (the wheels do not turn): backing up\n");
             backup(false, now);
             return;
@@ -653,6 +675,7 @@ private:
         if (probe) {
             speed = AUTO_MIN_POWER;
             speed_f = AUTO_MIN_POWER;
+            if (!head_free(now)) return;
             int a = 90 + probe * AUTO_PROBE_DEG;
             pan = a;
             if (fabs(head - a) > 1) return;
@@ -674,8 +697,10 @@ private:
         if (!glance && !arcing && front >= AUTO_GLANCE_MIN_CM && now - last_glance >= glance_ms) {
             glance = last_glance_side = -last_glance_side;
             arrived = 0;
+            look_from = now;
         }
         if (glance) {
+            if (!head_free(now)) return;
             int a = 90 + glance * AUTO_GLANCE_DEG;
             pan = a;
             if (fabs(head - a) > 1) return;
@@ -730,11 +755,12 @@ private:
             probe_cm[0] = probe_cm[1] = -1;
             arrived = 0;
             glance = 0;
+            look_from = now;
             return;
         }
         double f = (room - AUTO_SLOW_CM) / (AUTO_FAST_CM - AUTO_SLOW_CM);
         f = f < 0 ? 0 : f > 1 ? 1 : f;
-        double target = AUTO_MIN_POWER + f * (AUTO_MAX_POWER - AUTO_MIN_POWER);
+        double target = AUTO_MIN_POWER + f * (max_power - AUTO_MIN_POWER);
         if ((int)(wall_slow_until - now) > 0 || arcing) target = AUTO_MIN_POWER;   // near a wall, or curving
         double dt = (now - since) > 0 && prev_drive_t ? (now - prev_drive_t) / 1000.0 : 0;
         prev_drive_t = now;
