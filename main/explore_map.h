@@ -75,6 +75,7 @@ struct ExploreMap {
     uint32_t seen[MAP_N * MAP_N];
     uint8_t visited[MAP_N * MAP_N];
     uint32_t tried[MAP_N * MAP_N];   // a goal gone to (or looked at) and still not seen: when (not again soon)
+    uint32_t hit[MAP_N * MAP_N];     // when something (the sonar's echo, the floor camera) last put a wall in the cell
 
     ExploreMap() { clear(); }
     void clear() {
@@ -84,6 +85,7 @@ struct ExploreMap {
         memset(seen, 0, sizeof(seen));
         memset(visited, 0, sizeof(visited));
         memset(tried, 0, sizeof(tried));
+        memset(hit, 0, sizeof(hit));
     }
     // the goal at i, j (and the cells round it) was gone to: not a goal again for MAP_RETRY_MS unless seen
     void mark_tried(int i, int j, unsigned now) {
@@ -170,6 +172,7 @@ struct ExploreMap {
             if (!cell(x + cm * cos(b), y + cm * sin(b), i, j)) continue;
             int8_t& c = fresh(at(i, j));
             c = (int8_t)std::min(MAP_OCC_MAX, c + (d ? 1 : MAP_OCC_HIT));   // the cone's sides: less sure
+            hit[at(i, j)] = now_;
         }
     }
     // the floor camera from x, y, its axis toward world_deg: per strip, ang (degrees, left +) and the range (cm) to the
@@ -198,6 +201,7 @@ struct ExploreMap {
                 stamp[k] = view_n;
                 int8_t& v = fresh(k);
                 v = (int8_t)std::min(MAP_OCC_MAX, v + MAP_FLOOR_HIT);
+                hit[k] = now_;
             }
         }
     }
@@ -221,13 +225,15 @@ struct ExploreMap {
     // a wall on the map within cm ahead of x, y going world_deg, in a corridor ROBU's width: a bumper from the map,
     // for drives the sonar can miss (a wall met at a slant gives no echo)
     // which of ROBU's three lanes (1 right, 2 middle, 4 left: MAP_BUMP_HALF_CM apart) has a wall within cm ahead
-    int lanes_blocked(double x, double y, double world_deg, double cm) const {
+    // recent_ms: only walls put there this recently (0: any; the encoders' drift moves old walls onto open floor)
+    int lanes_blocked(double x, double y, double world_deg, double cm, unsigned recent_ms = 0) const {
         double a = world_deg * M_PI / 180, c = cos(a), s = sin(a);
         int m = 0, bit = 1;
         for (double side = -MAP_BUMP_HALF_CM; side <= MAP_BUMP_HALF_CM + 0.1; side += MAP_BUMP_HALF_CM, bit <<= 1)
             for (double r = 12; r <= cm; r += MAP_CELL_CM / 2) {
                 int i, j;
-                if (!cell(x + r * c - side * s, y + r * s + side * c, i, j) || blocked(i, j)) { m |= bit; break; }
+                if (!cell(x + r * c - side * s, y + r * s + side * c, i, j)) { m |= bit; break; }
+                if (blocked(i, j) && (!recent_ms || (hit[at(i, j)] && now_ - hit[at(i, j)] < recent_ms))) { m |= bit; break; }
             }
         return m;
     }
