@@ -90,6 +90,15 @@ static const int      SEEK_FAST_POWER   = 470;
 static const int      SEEK_MID_POWER    = 445;
 static const int      SEEK_SLOW_POWER   = 425;   // the wheels start at 360-380; carpet stalls below ~420
 static const double   SEEK_ARRIVE_FILL  = 0.9;   // the doll's box this share of the view's width or height: there
+// VERIFY (follow_target.h): there only if the general COCO model agrees it is the doll; a doll there but not
+// verified within this long, or one seen near and never verified (doubted), is set aside: its place on the
+// map is remembered for the session, and unverified sightings within SEEK_REJECT_CM (plus a share of their
+// distance, for the size-distance's error) of it are ignored. Two false arrivals on ride 20261227_102818
+// (an air purifier's grille from 33 cm, a foot)
+static const unsigned SEEK_VERIFY_WAIT_MS = 1500;
+static const double   SEEK_REJECT_CM    = 60;
+static const double   SEEK_REJECT_SHARE = 0.25;
+static const int      SEEK_REJECT_KEEP  = 8;
 static const double   SEEK_CLOSE_CM     = 45;    // lost from view this close ...
 static const double   SEEK_CLOSE_FILL   = 0.6;   // ... or this big: it is right in front: there
 static const double   SEEK_RESUME_FILL  = 0.65;  // there, the doll smaller than this share of the view ...
@@ -102,6 +111,11 @@ static const double   SEEK_LEAD_S       = 0.5;   // turns aim where the moving d
 static const double   SEEK_LEAD_MAX_DEG = 30;    // ... at most this much further
 static const double   SEEK_FILTER_S     = 0.3;   // the doll's direction and size smoothed over this (jitter)
 static const double   SEEK_VEL_FILTER_S = 0.4;   // its sideways speed smoothed over this
+// the turn check (turn_check.h) needs the wheels and the head still 300 ms, and the picture another 200 ms to
+// reach the remote: a rest ROBU would otherwise end sooner lasts this long when the turn check would use the
+// picture (still_wanted; rc_remote3 sets it only with ROBU_STILL_HOLD=1: in the simulator the waits cost more than
+// they gained). On ride 20261227_102818 only 19% of spins and 7% of drives got a still picture checked
+static const unsigned SEEK_STILL_HOLD_MS = 600;
 static const unsigned SEEK_VIDEO_LAG_MS = 250;   // after ROBU and the head stop: a frame from then has been analysed
 static const double   SEEK_MAX_DIST_CM  = 450;   // a "doll" further than this (a few pixels high) is not believed
 static const double   SEEK_MAX_HEIGHT_CM = 120;  // ... nor one higher than this over the floor (on the floor or
@@ -167,6 +181,14 @@ static const double   SEEK_COAST_TURN_SHARE = 0.5;   // the wheels coasting uneq
                                                    // 30 edges, right 11): the encoders say a turn of up to 40
                                                    // degrees, the video about half that (5 drives, 2026-12-26)
 static const double   SEEK_MAP_BUMP_CM  = 30;    // a wall on the floor map this close ahead stops a straight drive
+// ... but on a leg toward floor not seen yet, only within the leg (plus this): the leg's way was planned clear,
+// and a wall just past its end stopped every leg at once (ride 20261227_102818: 23 such stops, one pocket
+// looping, the goal just past a thin wall on the map). A leg stopped so within SEEK_MAP_BUMP_SHORT_CM twice
+// running sets its goal's floor aside (SEEK_MAP_ASIDE_CM round it) for SEEK_MAP_ASIDE_MS
+static const double   SEEK_MAP_BUMP_PAST_CM = 10;
+static const double   SEEK_MAP_BUMP_SHORT_CM = 25;
+static const double   SEEK_MAP_ASIDE_CM = 60;
+static const unsigned SEEK_MAP_ASIDE_MS = 60000;
 static const double   SEEK_MOVED_DEG    = 8;     // there, the doll's direction moving this much ...
 static const unsigned SEEK_MOVED_MS     = 800;   // ... within this long before it left the view (or its size
 static const double   SEEK_MOVED_FILL   = 1.6;   // changing this many times): carried away, not too close
@@ -198,6 +220,9 @@ struct DollView {
     double meas_pan = 90, meas_tilt = 90;   // (servo degrees; pan larger = ROBU's left, tilt larger = down)
     unsigned hint_t = 0;      // the last far box shaped like the doll but too unsure to follow: its frame's
     double hint_pan = 90, hint_dist = -1;   // time, direction (servo pan) and distance (FollowTarget::last_hint)
+    bool verified = false;    // the track is the doll by the general model too (FollowTarget::verified)
+    bool doubted = false;     // seen near, never verified (FollowTarget::doubted)
+    bool rejected = false;    // the track was set aside (FollowTarget::rejected)
 };
 
 class MickeySeeker {
@@ -208,7 +233,11 @@ public:
     bool lock = false;
     bool loose_stop = false;   // ROBU's sonar stop with the head roughly ahead, moving or not
     unsigned search_req = 0;   // changed: Follow Mickey should start a fresh search from the head
+    unsigned reject_req = 0;   // changed: Follow Mickey should set its track aside (FollowTarget::reject)
+    int rejects() const { return reject_n_ < SEEK_REJECT_KEEP ? reject_n_ : SEEK_REJECT_KEEP; }   // places set aside
     std::function<void(const char*)> log;
+    // the turn check would match a still picture from this pose (heading, x, y, head pan): rests hold for it
+    std::function<bool(double, double, double, double)> still_wanted;
 
     explicit MickeySeeker(Avoider& av) : av_(av) {}
     bool on() const { return st_ != OFF; }
@@ -241,7 +270,10 @@ public:
         DollView v = in;
         // hints, taken while the heading is steady (a turn would smear their direction)
         bool steady = st_ == LOOK || st_ == REACQUIRE || st_ == APPROACH || st_ == HINTGO || (st_ == ROAM && av_.dir <= 1);
-        if (steady && v.hint_t && v.hint_t != v_.hint_t) add_hint(heading_ + v.hint_pan - 90, v.hint_dist, v.at);
+        if (v.seen && !v.verified && (v.rejected || rejected_at(heading_ + v.meas_pan - 90, v.dist > 0 ? v.dist : 20)))
+            v.seen = false;   // set aside (VERIFY): not the doll
+        if (steady && v.hint_t && v.hint_t != v_.hint_t && !rejected_at(heading_ + v.hint_pan - 90, v.hint_dist))
+            add_hint(heading_ + v.hint_pan - 90, v.hint_dist, v.at);
         if (v.dist > SEEK_MAX_DIST_CM) {   // too small to be believed: perhaps the doll, far
             if (steady && v.seen && v.meas_t && v.meas_t != v_.meas_t) add_hint(heading_ + v.meas_pan - 90, v.dist, v.at);
             v.seen = false;
@@ -296,6 +328,10 @@ public:
         crumbs_.clear();
         escaped_at_ = 0;
         doll_known_ = false;
+        reject_n_ = 0;
+        verify_wait_ = rejected_t_ = 0;
+        bump_n_ = 0;
+        leg_bumped_ = false;
         sight_n_ = 0;
         for (auto& c : chased_) c.n = c.all = 0;
         no_drive_until_ = 0;
@@ -381,6 +417,10 @@ public:
         waiting_ = false;
         unsigned in_state = now - since_;
         if (!head_mine_) { pan = (int)lround(v_.head_pan); tilt = (int)lround(v_.head_tilt); }
+        if (v_.seen && v_.doubted && st_ != REST && now - rejected_t_ > 2000) {   // seen near, never verified
+            reject(now, "seen close, never recognised by the general model");
+            return;
+        }
         switch (st_) {
         case OFF: break;
         case REST: {   // ROBU stopping, the head held; then the head to where it should be
@@ -395,6 +435,10 @@ public:
             // already decided does not wait for it)
             unsigned lag = next_ == N_ALIGN || next_ == N_APPROACH || next_ == N_SPIN || next_ == N_DETOUR ||
                            next_ == N_LOOK || next_ == N_ROAM ? 0 : SEEK_VIDEO_LAG_MS;   // (LOOK's dwell waits)
+            if (head_at_ && lag < SEEK_STILL_HOLD_MS && still_wanted && still_wanted(heading_, x_, y_, pan)) {
+                lag = SEEK_STILL_HOLD_MS;   // a still picture for the turn check
+                wheels = wheels && now - last_edge_ >= SEEK_STILL_HOLD_MS;
+            }
             bool head_ok = head_at_ && now - head_at_ >= lag;
             if ((wheels && head_ok) || in_state >= 2500) rested(now);
             break;
@@ -527,8 +571,20 @@ public:
             stop_cm = map_drive_ ? SEEK_MAP_STOP_CM : SEEK_HINT_STOP_CM;
             if (fabs(head - 90) < 5) mark_seen(heading_, now);
             if (in_state >= SEEK_ROAM_MIN_MS && confirmed(now)) { say("Mickey seen\n"); rest(N_DECIDE, now); }
-            else if (map_.wall_ahead(x_, y_, heading_, SEEK_MAP_BUMP_CM)) {
+            else if (map_.wall_ahead(x_, y_, heading_, map_drive_ ? std::min(SEEK_MAP_BUMP_CM, std::max(12.0, hint_go_cm_ -
+                                     (odo_mm_ - leg_mm_) / 10 + SEEK_MAP_BUMP_PAST_CM)) : SEEK_MAP_BUMP_CM)) {
+                bool short_leg = (odo_mm_ - leg_mm_) / 10 < SEEK_MAP_BUMP_SHORT_CM;
                 say("a wall on the floor map just ahead: stopping, looking from here\n");
+                if (map_drive_) {
+                    leg_bumped_ = true;
+                    bump_n_ = short_leg ? bump_n_ + 1 : 0;
+                    if (bump_n_ >= 2 && plan_.ok) {
+                        say("the map's walls keep stopping the way to that floor: setting it aside for %u s\n", SEEK_MAP_ASIDE_MS / 1000);
+                        map_.set_aside(plan_.gx, plan_.gy, SEEK_MAP_ASIDE_CM, now, SEEK_MAP_ASIDE_MS);
+                        map_.set_aside(plan_.wx, plan_.wy, SEEK_MAP_ASIDE_CM, now, SEEK_MAP_ASIDE_MS);
+                        bump_n_ = 0;
+                    }
+                }
                 rest(N_LOOK, now);
             }
             else if (in_state >= SEEK_HINT_GO_MS) rest(N_LOOK, now);
@@ -599,6 +655,14 @@ private:
     double room_cm_[SEEK_BINS] = {};                               // and the room LOOK's sensor found that way
     unsigned leg_ms_ = SEEK_ROAM_LOOK_MS, no_drive_until_ = 0;
     double odo_mm_ = 0, seen_mm_ = 0;   // driven forward so far (mm); as of the last sighting
+    // VERIFY: places set aside this session (map cm), how many so far; waiting for the general model since; last set aside
+    struct Reject { double x, y, dist; };
+    Reject rejects_[SEEK_REJECT_KEEP] = {};
+    int reject_n_ = 0;
+    unsigned verify_wait_ = 0, rejected_t_ = 0;
+    double leg_mm_ = 0;                   // odo_mm_ as the present straight leg began
+    int bump_n_ = 0;                      // map legs stopped short by the map's bumper, running
+    bool leg_bumped_ = false;             // ... the last one was
     // the floor map and ROBU's place on it (cm, from the encoders); the present goal; the doll's last place
     ExploreMap map_;
     double x_ = 0, y_ = 0;
@@ -742,6 +806,7 @@ private:
             hint_leg_ = map_leg_ = false;
             stop_cm = map_drive_ ? SEEK_MAP_STOP_CM : SEEK_HINT_STOP_CM;
             limit_edges = hint_go_cm_ * 10 / AUTO_MM_PER_EDGE;
+            leg_mm_ = odo_mm_;
             break;
         case N_BACKOFF:
             enter(BACKOFF, now, true);   // the head stays where it is
@@ -769,13 +834,13 @@ private:
         lost_turned_ = false;
         spin_backed_ = false;   // seen: no turning round
         if (backed_off_) {   // backed off from a doll too close to see: in view again, near, is there
-            if (v_.fill >= SEEK_BACKED_FILL || (v_.dist > 0 && v_.dist < SEEK_BACKED_CM)) {
+            if ((v_.fill >= SEEK_BACKED_FILL || (v_.dist > 0 && v_.dist < SEEK_BACKED_CM)) && v_.verified) {
                 arrive(now, "in view again after backing off");
                 return;
             }
             backed_off_ = false;   // it has gone further: after it as usual
         }
-        if (there()) { arrive(now, "it fills the view"); return; }
+        if (there() && v_.verified) { arrive(now, "it fills the view"); return; }   // unverified: approach() waits
         double b = bearing(now);
         if (fabs(b) > (last_dist_ > SEEK_MID_CM ? SEEK_ALIGN_FAR_DEG : SEEK_ALIGN_DEG)) {
             say("Mickey %.0f degrees %s%s: turning to it\n", fabs(b), b > 0 ? "left" : "right",
@@ -814,6 +879,7 @@ private:
         say("driving to Mickey%s\n", v_.dist > 0 ? (" (" + std::to_string((int)v_.dist) + " cm)").c_str() : "");
         enter(APPROACH, now, true);   // the head held: pan 90, tilt approach_tilt_
         block_n_ = 0;
+        verify_wait_ = 0;
         blind_ = false;
         retilt_n_ = 0;
         steer_at_ = now - SEEK_STEER_STEP_MS;
@@ -830,7 +896,14 @@ private:
         stop_cm = SEEK_STOP_CM;
         pan = 90;
         tilt = (int)approach_tilt_;
-        if (there()) { dir = 0; arrive(now, "it fills the view"); return; }
+        if (there()) {   // the general model must agree (VERIFY): ROBU waits for it, a while
+            dir = 0;
+            if (v_.verified) arrive(now, "it fills the view");
+            else if (!verify_wait_) { verify_wait_ = now ? now : 1; say("close: is it Mickey? (the general model has not agreed yet)\n"); }
+            else if (now - verify_wait_ >= SEEK_VERIFY_WAIT_MS) reject(now, "not recognised close up");
+            return;
+        }
+        verify_wait_ = 0;
         if (!v_.seen) {
             double p = predicted();
             bool blind = last_dist_ > SEEK_BLIND_FAR_CM && fabs(p) <= SEEK_EXIT_SIDE_DEG &&
@@ -842,7 +915,7 @@ private:
             }
             if (!blind && now - last_seen_ > (last_dist_ > SEEK_FAR_CM ? SEEK_LOST_FAR_MS : SEEK_LOST_MS)) {
                 dir = 0;
-                if (close(now)) arrive(now, "it was right in front when it left the view");
+                if (close(now) && v_.verified) arrive(now, "it was right in front when it left the view");
                 else if (fabs(p) > SEEK_EXIT_SIDE_DEG) {   // it left at a side: after it at once
                     p = p < -90 ? -90 : p > 90 ? 90 : p;
                     say("Mickey went off %.0f degrees %s: turning after it\n", fabs(p), p > 0 ? "left" : "right");
@@ -900,6 +973,35 @@ private:
     void arrive(unsigned now, const char* why) {
         say("at Mickey (%s; %.0f%% of the view)\n", why, 100 * last_fill_);
         rest(N_ARRIVED, now);
+    }
+    // VERIFY: what was taken for the doll is not: its place set aside, Follow Mickey told, LOOK again
+    void reject(unsigned now, const char* why) {
+        double d = last_dist_ > 0 ? last_dist_ : 20, w = heading_ + last_b_, a = w * M_PI / 180;
+        Reject& r = rejects_[reject_n_++ % SEEK_REJECT_KEEP];
+        r.x = x_ + d * cos(a);
+        r.y = y_ + d * sin(a);
+        r.dist = d;
+        say("not Mickey after all (%s): setting aside the thing %.0f cm away, %.0f degrees %s\n", why, d,
+            fabs(last_b_), last_b_ > 0 ? "left" : "right");
+        reject_req++;
+        rejected_t_ = now ? now : 1;
+        verify_wait_ = 0;
+        doll_known_ = false;
+        last_seen_ = 0;
+        filt_ok_ = false;
+        backed_off_ = false;
+        dir = 0;
+        rest(N_LOOK, now, true);
+    }
+    // a place (world direction, degrees; distance, cm) near one set aside
+    bool rejected_at(double world, double dist) const {
+        if (dist <= 0) return false;
+        double a = world * M_PI / 180, px = x_ + dist * cos(a), py = y_ + dist * sin(a);
+        for (int i = 0; i < rejects(); i++) {
+            const Reject& r = rejects_[i];
+            if (hypot(px - r.x, py - r.y) < SEEK_REJECT_CM + SEEK_REJECT_SHARE * std::max(dist, r.dist)) return true;
+        }
+        return false;
     }
     // the head scans the pans from one end across to the other: from the side the doll was last
     // seen going (lately and well aside), else from the end nearer where the head is
@@ -1013,6 +1115,8 @@ private:
     // the map's way on: the nearest floor not looked at lately (or, boxed in, back to open room).
     // False if the map has nowhere to go
     bool map_explore(unsigned now) {
+        if (!leg_bumped_) bump_n_ = 0;   // twice running only
+        leg_bumped_ = false;
         if (plan_.ok) {   // the last goal: reached or looked at by now; if still not seen, not again soon
             int gi, gj;
             if (ExploreMap::cell(plan_.gx, plan_.gy, gi, gj)) map_.mark_tried(gi, gj, now);
@@ -1028,6 +1132,15 @@ private:
             }
         }
         if (!p.ok) p = map_.plan(x_, y_, now);
+        // a leg the map's bumper would stop at once (the planner lets ROBU start beside something): its goal aside, another
+        for (int k = 0; k < 3 && p.ok && !p.look_only; k++) {
+            double go = hypot(p.wx - x_, p.wy - y_);
+            if (go < 25 || !map_.wall_ahead(x_, y_, atan2(p.wy - y_, p.wx - x_) * 180 / M_PI,
+                                            std::min(SEEK_MAP_BUMP_CM, go + SEEK_MAP_BUMP_PAST_CM))) break;
+            map_.set_aside(p.gx, p.gy, SEEK_MAP_ASIDE_CM, now, SEEK_MAP_ASIDE_MS);
+            map_.set_aside(p.wx, p.wy, SEEK_MAP_ASIDE_CM, now, SEEK_MAP_ASIDE_MS);
+            p = map_.plan(x_, y_, now);
+        }
         if (!p.ok) { plan_.ok = false; return false; }
         plan_ = p;
         bool look = p.look_only && !escaped_at_recent(now);

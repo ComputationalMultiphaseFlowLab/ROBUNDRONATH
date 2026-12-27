@@ -409,6 +409,7 @@ int main(int argc, char** argv) {
     bool lt_down = false;                       // gamepad LT held (its press toggles Find Mickey)
     bool follow_before_seek = false;            // Follow Mickey was on when Find Mickey started
     unsigned seek_search_seen = 0;              // the seeker's last search request carried out
+    unsigned seek_reject_seen = 0;              // ... and its last "set it aside"
     bool wheel_lock = false, sent_lock = false;  // straight lock asked for (right stick double press, g)
     Uint32 rstick_last = 0;                     // the last right stick click (double press)
     int robu_lock = 0;                          // RCBot3's lock: 0 off, 1 on, 2 holding a straight drive
@@ -460,7 +461,8 @@ int main(int argc, char** argv) {
     // ROBU spins or drives correct its heading. ROBU_TURN_CHECK=0: off
     double tele_pan = 90;                     // under av_mutex: the head as ROBU last told it ...
     unsigned tele_head_still = 0, tele_at = 0;   // ... still this long (ms) at tele_at
-    TurnCheck<TurnFeat> turn_check;           // the main loop's
+    TurnCheck<TurnFeat> turn_check;           // under turn_mutex (the main loop matches; the seeker asks wants())
+    std::mutex turn_mutex;
     TurnMatcher turn_match;
     bool turn_check_on = !getenv("ROBU_TURN_CHECK") || atoi(getenv("ROBU_TURN_CHECK")) != 0;
     std::deque<std::string> net_queue;      // packets for the main loop
@@ -476,6 +478,16 @@ int main(int argc, char** argv) {
         std::string t(text);
         while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
         ride.event(SDL_GetTicks(), "avoider: %s", t.c_str());
+    };
+    // ROBU_STILL_HOLD=1: a rest holds still a moment when the turn check would use the picture (asked under
+    // av_mutex: while the main loop is matching, the answer is yes, without waiting). Off by default: in the
+    // simulator (2026-12-27, 520 runs each) the waits cost more searching time than the checks gained
+    // (the big flats 205 / 300 found without, 199 with; without decoys 191 against 177)
+    bool still_hold = getenv("ROBU_STILL_HOLD") && atoi(getenv("ROBU_STILL_HOLD")) != 0;
+    if (still_hold) seeker.still_wanted = [&](double h, double x, double y, double pan) {
+        if (!turn_check_on) return false;
+        std::unique_lock<std::mutex> tl(turn_mutex, std::try_to_lock);
+        return !tl.owns_lock() || turn_check.wants(h, x, y, pan);
     };
     seeker.log = [&](const char* text) {
         std::string t(text);
@@ -1214,9 +1226,14 @@ int main(int argc, char** argv) {
                             seek_search_seen = seeker.search_req;
                             follow.restart_search(now);
                         }
+                        if (seeker.reject_req != seek_reject_seen) {   // what it took for the doll is not
+                            seek_reject_seen = seeker.reject_req;
+                            follow.reject();
+                        }
                     }
                     if (seek_req || (!auto_req && !robu_auto)) {
                         follow.max_height_cm = seek_req ? SEEK_MAX_HEIGHT_CM : 0;   // the doll on the floor or in a hand
+                        follow.general(video_found, now);   // the general model's teddy bears verify (VERIFY)
                         follow.update(follow_found, frame_w, frame_h, floor_cal.f, now, pan, tilt,
                                       CAMERA_TILT_DOWN_MAX);
                         bool still = true;
@@ -1239,6 +1256,9 @@ int main(int argc, char** argv) {
                         v.passes = follow.search_passes();
                         follow.last_sighting(v.meas_t, v.meas_pan, v.meas_tilt);
                         follow.last_hint(v.hint_t, v.hint_pan, v.hint_dist);
+                        v.verified = follow.verified();
+                        v.doubted = follow.doubted();
+                        v.rejected = follow.rejected();
                         std::lock_guard<std::mutex> lock(av_mutex);
                         seeker.view(v);
                         if (seeker.on() && seeker.owns_head()) {   // its aim: where the head is going
@@ -1262,7 +1282,7 @@ int main(int argc, char** argv) {
                         }
                         // the picture was taken a little before it came: still a while longer than that
                         unsigned need = TURN_CHECK_STILL_MS + TURN_CHECK_VIDEO_LAG_MS;
-                        if (!run) turn_check.reset();
+                        if (!run) { std::lock_guard<std::mutex> tl(turn_mutex); turn_check.reset(); }
                         else if (wheels >= need && head >= need && now - tele_at < 500) {
                             turn_match.f = floor_cal.f;
                             turn_match.cx = frame_w / 2.0;
@@ -1275,16 +1295,23 @@ int main(int argc, char** argv) {
                             turn_check.on_try = [&](unsigned kt, double mv, double pr, bool ok, double ms, bool ap, double c) {
                                 ride.turn(now, kt, mv, pr, ok, ms, turn_match.last_n, ap, c, th, tp);   // (if recording)
                             };
-                            bool fixed = turn_check.still(now, th, tx, ty, tp, feat, match, corr);
-                            turn_check.on_try = nullptr;
+                            bool fixed;
+                            double last_moved, last_turn;
+                            {
+                                std::lock_guard<std::mutex> tl(turn_mutex);
+                                fixed = turn_check.still(now, th, tx, ty, tp, feat, match, corr);
+                                turn_check.on_try = nullptr;
+                                last_moved = turn_check.last_moved;
+                                last_turn = turn_check.last_turn;
+                            }
                             if (fixed) {
                                 std::lock_guard<std::mutex> lock(av_mutex);
                                 seeker.correct_heading(corr);
                                 if (fabs(corr) >= 1 && seeker.log) {
                                     char t[200];
                                     snprintf(t, sizeof(t), "Find Mickey: camera turn check: heading %+.1f degrees (%s %+.0f, %d matches)",
-                                             corr, turn_check.last_moved >= TURN_MATCH_MOTION_CM ? "across a drive, turned" : "turned",
-                                             turn_check.last_turn, turn_match.last_n);
+                                             corr, last_moved >= TURN_MATCH_MOTION_CM ? "across a drive, turned" : "turned",
+                                             last_turn, turn_match.last_n);
                                     seeker.log(t);
                                 }
                             }
@@ -1335,7 +1362,8 @@ int main(int argc, char** argv) {
                         }
                         ride.mickey(now, pass, zoom_shown.area() > 0, zoom_shown, boxes, follow.seen(now, SEEK_SEEN_MS),
                                     follow.seen_count(now, 1000), follow.distance_cm(), fl, mt, mp, mtl, ht, hpn, hd,
-                                    (int)lround(pan), (int)lround(tilt), phase, heading);
+                                    (int)lround(pan), (int)lround(tilt), phase, heading,
+                                    (follow.verified() ? 1 : 0) | (follow.doubted() ? 2 : 0) | (follow.rejected() ? 4 : 0));
                     }
                     {
                         std::lock_guard<std::mutex> lock(detection.mutex);

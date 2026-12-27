@@ -178,7 +178,24 @@ struct FollowTarget {
     // STRICT_MIN_SCORE near too, unless the frame cuts the box (the doll right in front), and only such
     // sightings count in seen_count; a doll already followed is still tracked on weaker boxes. A vacuum
     // cleaner (hose loops as ears; ride 20261226_231743) scored 0.32-0.67, median 0.46, 1 m away, and
-    // Find Mickey "arrived" at it; the doll's own boxes within 1.5 m: 97% at 0.6 or more (ride 20261226_213920)
+    // Find Mickey "arrived" at it; the doll's own boxes within 1.5 m: 97% at 0.6 or more (ride 20261226_213920).
+    // A box the frame cuts on one side alone counts only when verified (below): narrow slivers of furniture
+    // at the frame's edge scored 0.3-0.5 and turned ROBU twice (ride 20261227_102818, 73 s and 86 s)
+    // VERIFY: the Mickey model alone is fooled close up (an air purifier's grille scored up to 0.85, a
+    // vacuum cleaner, a foot: ride 20261227_102818, two false arrivals). The general COCO model, running on
+    // the same frames (general()), sees a teddy bear over the doll: on that ride over the doll's boxes 80 px
+    // or taller (within ~1.5 m) in 69-87% of them, over the false ones in none of 66 (far boxes: 0-10%, so
+    // far ones are judged as before). A track is verified once one of its boxes is, and stays so; a near
+    // box is sure only on a verified track; a track with VERIFY_DOUBT_N near uncut boxes and none verified
+    // is doubted: not the doll (Find Mickey sets it aside)
+    static constexpr double VERIFY_NEAR_SHARE = 80.0 / 480;   // a box this share of the frame's height: near
+    static constexpr double VERIFY_IOU = 0.3;
+    static constexpr unsigned VERIFY_WINDOW_MS = 150;        // the general model's boxes this recent count
+    static constexpr int VERIFY_DOUBT_N = 20;
+    // a track starting again (the doll lost a moment) keeps its verification if it starts within this
+    // long and this far (degrees) from where the last verified box was
+    static constexpr unsigned VERIFY_KEEP_MS = 3000;
+    static constexpr double VERIFY_KEEP_DEG = 15;
 
     void toggle(unsigned now) {
         on = !on;
@@ -189,6 +206,10 @@ struct FollowTarget {
         shifts_.clear();
         prev_grey_.release();
         sightings_.clear();
+        general_.clear();
+        verified_ = rejected_ = false;
+        verified_at_ = 0;
+        near_n_ = 0;
         moved_at_ = now - STEP_SETTLE_MS;   // free to move at once
         manual_at_ = now - MANUAL_PAUSE_MS; // and to search at once
     }
@@ -205,6 +226,22 @@ struct FollowTarget {
         hist_.push_back({now, (double)pan, (double)tilt});
         while (!hist_.empty() && now - hist_.front().t > BUFFER_MS) hist_.pop_front();
     }
+
+    // the general COCO model's boxes on the frame update() gets next (frame pixels; see VERIFY): its
+    // teddy bears are kept a little while. When the follower's own boxes are the general model's (no
+    // Mickey model), every box is its own verification
+    void general(const std::vector<Detection>& found, unsigned now) {
+        for (const Detection& d : found)
+            if (d.coco == COCO_CLASS) general_.push_back({now, d.box});
+        while (!general_.empty() && now - general_.front().first > VERIFY_WINDOW_MS) general_.pop_front();
+    }
+    // Find Mickey: the track is the doll by the general model too (VERIFY); it is doubted (seen near,
+    // never verified); set it aside (its boxes no longer sure, until it is lost or verified)
+    bool verified() const { return alive_ && verified_; }
+    bool doubted() const { return alive_ && !verified_ && near_n_ >= VERIFY_DOUBT_N; }
+    void reject() { rejected_ = true; }
+    bool verify_on = true;   // false: every box counts as verified (as before VERIFY; the simulator's comparison)
+    bool rejected() const { return alive_ && rejected_; }
 
     // one new frame's detections (frame pixels). Turns pan / tilt toward the doll;
     // pan: larger = ROBU's left, tilt: larger = down. focal640: focal length in pixels at 640
@@ -246,7 +283,8 @@ struct FollowTarget {
             if (d.coco != COCO_CLASS || d.score < TRACK_SCORE) continue;
             double cx = d.box.x + d.box.width / 2.0, cy = d.box.y + d.box.height / 2.0;
             bool cut = d.box.x <= 2 || d.box.y <= 2 || d.box.x + d.box.width >= frame_w - 2 || d.box.y + d.box.height >= frame_h - 2;
-            float start_min = max_height_cm > 0 && !cut ? (float)STRICT_MIN_SCORE : MIN_SCORE;   // STRICT_NEAR
+            bool both = cut_both(d.box, frame_w, frame_h);
+            float start_min = max_height_cm > 0 && !both && !(cut && verify(d.box, now)) ? (float)STRICT_MIN_SCORE : MIN_SCORE;   // STRICT_NEAR
             if (max_height_cm > 0) {
                 double up = 90 - (ht + std::atan((cy - frame_h / 2.0) / f) * 180 / M_PI);   // degrees above level
                 double dd = size_distance(d.box, frame_w, frame_h, f);
@@ -292,7 +330,12 @@ struct FollowTarget {
                 rp += sq((hp1 - hp0) / 0.04 * DELAY_SD_S);
                 rt += sq((ht1 - ht0) / 0.04 * DELAY_SD_S);
             }
-            if (!fresh || jumped) {   // (again) from here
+            bool ver = verify(best->box, now);
+            if (!fresh || jumped) {   // (again) from here: verified still if near where the last verified box was
+                verified_ = verified_at_ && now - verified_at_ < VERIFY_KEEP_MS &&
+                            std::fabs(ap - verified_pan_) < VERIFY_KEEP_DEG && std::fabs(at - verified_tilt_) < VERIFY_KEEP_DEG;
+                rejected_ = false;
+                near_n_ = 0;
                 fp_.reset(ap, ra, 400);
                 ft_.reset(at, rt, 400);
                 fd_.reset(dist > 0 ? dist : 80, dist > 0 ? sq(DIST_SD_SHARE * dist) : sq(40), 400);
@@ -306,8 +349,20 @@ struct FollowTarget {
             seen_at_ = now;
             const cv::Rect& bb = best->box;
             bool bcut = bb.x <= 2 || bb.y <= 2 || bb.x + bb.width >= frame_w - 2 || bb.y + bb.height >= frame_h - 2;
-            sightings_.push_back({tc, ap, at, dist, best->box, best->score,
-                                  max_height_cm <= 0 || best->score >= STRICT_MIN_SCORE || bcut});
+            bool near = bb.height >= VERIFY_NEAR_SHARE * frame_h;
+            if (ver) {
+                verified_ = true;
+                rejected_ = false;   // it was the doll after all
+                verified_at_ = now ? now : 1;
+                verified_pan_ = ap;
+                verified_tilt_ = at;
+            } else if (near && !bcut && !verified_) {
+                near_n_++;
+            }
+            bool sure = max_height_cm <= 0 ||
+                        ((best->score >= STRICT_MIN_SCORE || cut_both(bb, frame_w, frame_h) || (bcut && ver)) &&
+                         (!near || verified_) && !rejected_);
+            sightings_.push_back({tc, ap, at, dist, best->box, best->score, sure});
             while (!sightings_.empty() && tc - sightings_.front().t > BUFFER_MS) sightings_.pop_front();
         } else if (!alive_ || now - seen_at_ > COAST_MS) {
             return search(now, pan, tilt, tilt_max);   // no doll: look for it
@@ -493,6 +548,25 @@ struct FollowTarget {
 
 private:
     static constexpr unsigned VIDEO_FRAME_MS = 36;   // 28 frames a second
+    // VERIFY: the general model's recent teddy bears; the track's verification, near boxes unverified
+    // (uncut), set aside by Find Mickey; where and when the last verified box was
+    std::deque<std::pair<unsigned, cv::Rect>> general_;
+    bool verified_ = false, rejected_ = false;
+    int near_n_ = 0;
+    unsigned verified_at_ = 0;
+    double verified_pan_ = 90, verified_tilt_ = 90;
+    bool verify(const cv::Rect& b, unsigned now) const {
+        if (!verify_on) return true;
+        for (const auto& g : general_) {
+            if (now - g.first > VERIFY_WINDOW_MS) continue;
+            double i = (double)(b & g.second).area(), u = (double)b.area() + g.second.area() - i;
+            if (u > 0 && i / u >= VERIFY_IOU) return true;
+        }
+        return false;
+    }
+    static bool cut_both(const cv::Rect& b, int frame_w, int frame_h) {   // as fill(): the doll overfills the view
+        return (b.y <= 3 && b.y + b.height >= frame_h - 3) || (b.x <= 3 && b.x + b.width >= frame_w - 3);
+    }
     struct HeadAt { unsigned t; double pan, tilt; };
     std::deque<HeadAt> hist_;              // ROBU's reported head angles, the last BUFFER_MS
     std::deque<Sighting> sightings_;

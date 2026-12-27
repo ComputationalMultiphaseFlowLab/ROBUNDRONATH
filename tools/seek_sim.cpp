@@ -13,7 +13,10 @@
 // shelf). Assumed (not measurable from the
 // logs): spins really turn 1 +- 5% of what the encoders say, the heading wanders 3 degrees a metre driving,
 // a doll is not recognised in a frame blurred by a spin (and seldom with the head moving fast), false boxes
-// in 0.3% of frames.
+// in 0.3% of frames. From ride 20261227_102818: decoys the Mickey model takes for the doll now and then (an air
+// purifier, a vacuum cleaner; SIM_DECOYS, default 2 a flat), the general model's teddy bears over the doll by its
+// size (VERIFY; SIM_VERIFY=0: every box verified, as before), the turn check's success per still moment.
+// OLD_CODE (the comparison with the committed code, its headers in another folder): without what came after.
 //
 //   make SEEK_SIM && ./seek_sim.exe <scenario.txt> <seed> <out.json> [max seconds 480] [detector scale 1]
 //   ./seek_sim.exe --spin-cal          the simulated ROBU's turns past the asked angle, to compare with ROBU's
@@ -22,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <array>
 #include <deque>
 #include <fstream>
 #include <functional>
@@ -270,7 +274,7 @@ struct Pose { unsigned t; double x, y, th, pan, tilt, body_rate, head_rate; };
 
 // what the camera shows of the doll in a frame taken at pose p: the doll's box, or none.
 // truth_visible: in the view and not hidden (for the record), whatever the detector makes of it
-bool doll_box(const Pose& p, const cv::Rect* zoom, cv::Rect& box, float& score, bool& truth_visible) {
+bool doll_box(const Pose& p, const cv::Rect* zoom, cv::Rect& box, float& score, bool& truth_visible, cv::Rect* shown_box = nullptr) {
     truth_visible = false;
     double d = hypot(mx - p.x, my - p.y);
     if (d < 5) return false;
@@ -301,6 +305,7 @@ bool doll_box(const Pose& p, const cv::Rect* zoom, cv::Rect& box, float& score, 
     bool overfills = bh > H * 0.9;
     if (shown < 0.45 && !overfills) return false;   // mostly out of the frame
     truth_visible = true;
+    if (shown_box) *shown_box = cv::Rect((int)lround(vx0), (int)lround(vy0), (int)lround(vx1 - vx0), (int)lround(vy1 - vy0));
     // the detector: by size; a tile magnifies 2x (where the box is in it); blur from a spin or a fast head
     double h = vy1 - vy0, p_ = p_hit(bh);
     bool in_zoom = zoom && cx > zoom->x && cx < zoom->x + zoom->width && cy > zoom->y && cy < zoom->y + zoom->height;
@@ -319,6 +324,55 @@ bool doll_box(const Pose& p, const cv::Rect* zoom, cv::Rect& box, float& score, 
     box = cv::Rect(bx, by, (int)lround(min(W - bx, ww)), (int)lround(min(H - by, hh)));
     score = (float)max(0.25, min(0.97, score_med(bh) + N(0.09)));
     return box.width > 2 && box.height > 2;
+}
+
+// ---------------- what fools the Mickey model, and the general model (ride 20261227_102818) ----------------
+// Decoys: things the Mickey model takes for the doll now and then (an air purifier's grille, a vacuum cleaner):
+// on that ride their boxes came in runs while ROBU faced them, scores 0.25-0.85 (median ~0.45, a fifth 0.6 or
+// more), shaped 1.3-2 x as tall as wide, at all sizes up to overfilling the view from 33 cm. Here each a solid
+// 24 cm box whose front shows as a doll-like box (DECOY_H_CM tall at DECOY_MID_CM up) in DECOY_P of the frames
+// it is in view (on the ride's first search 0.7% of all frames had such a box). The general model (VERIFY in follow_target.h) never saw a teddy bear on them (0 of 66 near
+// boxes); over the doll it did by the box's height: 0 below 48 px, 10% to 80, 69% to 120, 80% to 200, 87%
+// above; boxes cut by one frame edge 27%, overfilling 14%. All drawn from their own random numbers (the rest
+// of a run is the same without decoys).
+struct Decoy { double x, y; };
+vector<Decoy> decoys;
+const double DECOY_SIZE = 24, DECOY_H_CM = 22, DECOY_MID_CM = 15;
+double DECOY_P = 0.12;   // SIM_DECOY_P (0.76% of the frames then have a decoy box: 0.7% on the ride)
+std::mt19937 drng;
+double dU() { return uniform_real_distribution<double>(0, 1)(drng); }
+double dN(double sd) { return normal_distribution<double>(0, sd)(drng); }
+double p_general(double h, int cut_sides) {
+    if (cut_sides >= 2) return 0.14;
+    if (cut_sides == 1) return 0.27;
+    static const double HB[] = {0, 48, 80, 120, 200, 2000};
+    static const double PB[] = {0, 0.10, 0.69, 0.80, 0.87};
+    for (int i = 0; i < 5; i++) if (h < HB[i + 1]) return PB[i];
+    return 0.87;
+}
+// the Mickey model's box on a decoy in this frame, if any
+bool decoy_box(const Pose& p, const Decoy& dc, const cv::Rect* zoom, cv::Rect& box, float& score) {
+    double d = hypot(dc.x - p.x, dc.y - p.y) - DECOY_SIZE / 2;
+    if (d < 15 || d > 450) return false;
+    double yaw = p.th + (p.pan - 90) * M_PI / 180;
+    double rel = remainder(atan2(dc.y - p.y, dc.x - p.x) - yaw, 2 * M_PI);
+    if (fabs(rel) > 70 * M_PI / 180) return false;
+    double fx = dc.x - (DECOY_SIZE / 2 + 1) * cos(atan2(dc.y - p.y, dc.x - p.x)), fy = dc.y - (DECOY_SIZE / 2 + 1) * sin(atan2(dc.y - p.y, dc.x - p.x));
+    if (blocked(p.x, p.y, fx, fy)) return false;
+    double axis_up = (90 - p.tilt) + CAM_PITCH;
+    double up = atan((DECOY_MID_CM - CAM_H) / d) * 180 / M_PI - axis_up;
+    double cx = W / 2 - F * tan(rel), cy = H / 2 - F * tan(up * M_PI / 180);
+    double bh = F * DECOY_H_CM / d, bw = bh / (1.5 + dN(0.15));
+    if (cx < 0 || cx > W || cy + bh / 2 < 0 || cy - bh / 2 > H) return false;
+    double pp = DECOY_P;
+    if (zoom) pp = (cx > zoom->x && cx < zoom->x + zoom->width && cy > zoom->y && cy < zoom->y + zoom->height) ? 1.5 * DECOY_P : 0;
+    if (p.body_rate > 60) pp *= 0.1;
+    if (dU() >= pp) return false;
+    double x0 = max(0.0, cx - bw / 2), x1 = min(W, cx + bw / 2), y0 = max(0.0, cy - bh / 2), y1 = min(H, cy + bh / 2);
+    if (x1 - x0 < 4 || y1 - y0 < 4) return false;
+    box = cv::Rect((int)lround(x0), (int)lround(y0), (int)lround(x1 - x0), (int)lround(y1 - y0));
+    score = (float)max(0.25, min(0.85, 0.47 + dN(0.12)));
+    return true;
 }
 
 // ---------------- the simulation ----------------
@@ -373,17 +427,42 @@ int main(int argc, char** argv) {
             else if (k == "room") { Room r; ss >> r.name >> r.x0 >> r.y0 >> r.x1 >> r.y1; rooms.push_back(r); }
             else if (k == "robu") { ss >> robu.x >> robu.y >> start_h; }
             else if (k == "mickey") { ss >> mx >> my; }
+            else if (k == "decoy") { Decoy d; ss >> d.x >> d.y; decoys.push_back(d); }
         }
     }
     // each run its own start: a little off the scenario's place and heading
     robu.x += N(8); robu.y += N(8); start_h += N(10);
     robu.th = start_h * M_PI / 180;
     mx += N(5); my += N(5);
+    // decoys (SIM_DECOYS, default 2): the scenario's, else at random on open floor in its rooms, away from the
+    // doll and the start; each a solid box
+    drng.seed(seed * 15485863 + 11);
+    if (getenv("SIM_DECOY_P")) DECOY_P = atof(getenv("SIM_DECOY_P"));
+    int n_decoys = getenv("SIM_DECOYS") ? atoi(getenv("SIM_DECOYS")) : 2;
+    if ((int)decoys.size() > n_decoys) decoys.resize(n_decoys);
+    for (int tries = 0; (int)decoys.size() < n_decoys && tries < 5000 && !rooms.empty(); tries++) {
+        const Room& r = rooms[(size_t)(dU() * rooms.size()) % rooms.size()];
+        Decoy d{r.x0 + 30 + dU() * max(1.0, r.x1 - r.x0 - 60), r.y0 + 30 + dU() * max(1.0, r.y1 - r.y0 - 60)};
+        if (hypot(d.x - mx, d.y - my) < 120 || hypot(d.x - robu.x, d.y - robu.y) < 80) continue;
+        bool ok = true;
+        for (auto& w : walls) if (seg_dist(d.x, d.y, w) < DECOY_SIZE / 2 + 25) { ok = false; break; }
+        for (auto& o : decoys) if (hypot(d.x - o.x, d.y - o.y) < 100) ok = false;
+        if (ok) decoys.push_back(d);
+    }
+    for (auto& d : decoys) {
+        double x = d.x - DECOY_SIZE / 2, y = d.y - DECOY_SIZE / 2, w = DECOY_SIZE;
+        walls.push_back({x, y, x + w, y}); walls.push_back({x + w, y, x + w, y + w});
+        walls.push_back({x + w, y + w, x, y + w}); walls.push_back({x, y + w, x, y});
+    }
+    bool verify_on = !getenv("SIM_VERIFY") || atoi(getenv("SIM_VERIFY")) != 0;
 
     // the remote
     Avoider avoider;
     MickeySeeker seeker(avoider);
     FollowTarget follow;
+#ifndef OLD_CODE
+    follow.verify_on = verify_on;
+#endif
     vector<Ev> events;
     unsigned now = 2;
     const unsigned MAC0 = 1000, ROBU0 = 7000;   // the two clocks differ (as they do)
@@ -400,7 +479,7 @@ int main(int argc, char** argv) {
     exponential_distribution<double> wifi(1.0 / 7);
     auto delay = [&]() { return (unsigned)lround(3 + wifi(rng) + (U() < 0.01 ? 150 : 0)); };
     double rpan = 90, rtilt = 90;                 // the remote's head angles (Follow Mickey's aim)
-    unsigned search_seen = 0, mac_pings = 0, last_tele_sent = 0, next_frame = 40;
+    unsigned search_seen = 0, reject_seen = 0, mac_pings = 0, last_tele_sent = 0, next_frame = 40;
     int last_done = -1;
     bool started = false, zoom_pending = false; cv::Rect zoom_roi; unsigned mickey_turn = 0;
     deque<Pose> hist;
@@ -414,12 +493,27 @@ int main(int argc, char** argv) {
     bool tc_on = !tce || atoi(tce) != 0;
     double TC_CAM = getenv("SIM_TC_CAM_CM") ? atof(getenv("SIM_TC_CAM_CM")) : 6,
            TC_NOISE = getenv("SIM_TC_NOISE") ? atof(getenv("SIM_TC_NOISE")) : 1.0,
-           TC_FAIL = getenv("SIM_TC_FAIL") ? atof(getenv("SIM_TC_FAIL")) : 0.5,
-           TC_FAIL_MOVED = getenv("SIM_TC_FAIL_MOVED") ? atof(getenv("SIM_TC_FAIL_MOVED")) : 0.7,   // 1: no checks across drives
+           // failed pairs of views: with these the committed code (OLD_CODE) gets, as on ride 20261227_102818, a match
+           // in half the still moments with a same-spot try and in 4% of those with a keyframe across a drive (the first
+           // matches' errors ~3.5 / 8 / 13 degrees median / p75 / p90; on the ride 2.2 / 6.5 / 11.9)
+           TC_FAIL = getenv("SIM_TC_FAIL") ? atof(getenv("SIM_TC_FAIL")) : 0.46,
+           TC_FAIL_MOVED = getenv("SIM_TC_FAIL_MOVED") ? atof(getenv("SIM_TC_FAIL_MOVED")) : 0.96,   // 1: no checks across drives
            TC_NOISE_MOVED = getenv("SIM_TC_NOISE_MOVED") ? atof(getenv("SIM_TC_NOISE_MOVED")) : 2.0;
     std::mt19937 tc_rng(seed * 104729 + 3);
     auto tcU = [&]() { return uniform_real_distribution<double>(0, 1)(tc_rng); };
     auto tcN = [&](double sd) { return normal_distribution<double>(0, sd)(tc_rng); };
+    // rests held for a still picture when the turn check would use one (SIM_STILL_HOLD=1; off, as in rc_remote3)
+    bool hold_on = tc_on && getenv("SIM_STILL_HOLD") && atoi(getenv("SIM_STILL_HOLD")) != 0;
+#ifndef OLD_CODE
+    if (hold_on) seeker.still_wanted = [&](double h, double x, double y, double pan) { return tc.wants(h, x, y, pan); };
+#endif
+    // the turn check's tries, for its still moments (tries less than 300 ms apart), as on the ride
+    struct TcTry { unsigned t; bool moved, matched; double err; };
+    vector<TcTry> tc_tries;
+    map<array<long, 6>, pair<bool, double>> tc_pairs;   // each pair of views tried: matched, its error
+    tc.on_try = [&](unsigned, double mv, double pr, bool ok, double ms, bool, double) {
+        tc_tries.push_back({now, mv >= TURN_MATCH_MOTION_CM, ok, ok ? pr - ms : 0});
+    };
     // the record
     struct Rec { double t, x, y, th; int pan, tilt, code, av; bool vis, seen; double sonar, dist; };
     vector<Rec> rec;
@@ -433,6 +527,8 @@ int main(int argc, char** argv) {
     double f_x0 = 0, f_y0 = 0, f_rot = 0, last_fsnap = -10;
     double t_first_seen = -1, t_first_confirm = -1, t_arrive = -1, arrive_true_dist = -1;
     int false_confirms = 0; bool truth_vis_now = false, was_confirmed = false;
+    int false_arrivals = 0, decoy_frames = 0, rejects_doll = 0; bool was_arrived = false;
+    unsigned last_false_t = 0; double last_false_x = 1e9, last_false_y = 1e9;
     unsigned arrived_since = 0;
     vector<pair<double, string>> room_path;
     map<int, double> time_in;
@@ -480,7 +576,30 @@ int main(int argc, char** argv) {
             vector<Detection> found;
             bool use_zoom = zoom_pending && (mickey_turn++ & 1);   // the worker: a zoom look every other frame
             cv::Rect box; float sc; bool vis = false;
-            if (p && doll_box(*p, use_zoom ? &zoom_roi : nullptr, box, sc, vis)) found.push_back({0, 77, sc, box});
+            cv::Rect shown;
+            if (p && doll_box(*p, use_zoom ? &zoom_roi : nullptr, box, sc, vis, &shown)) found.push_back({0, 77, sc, box});
+            vector<Detection> general;   // the general model on the whole frame: its teddy bears (VERIFY)
+            if (p && vis) {
+                int cuts = (shown.x <= 2) + (shown.x + shown.width >= W - 2), cutv = (shown.y <= 2) + (shown.y + shown.height >= H - 2);
+                int sides = (cuts == 2 || cutv == 2) ? 2 : (cuts + cutv > 0 ? 1 : 0);
+                double pg = p_general(shown.height, sides);
+                if (p->body_rate > 60) pg *= 0.1;
+                if (p->head_rate > 150) pg *= 0.4;
+                if (dU() < pg) {
+                    double j = 0.05;
+                    cv::Rect g((int)lround(shown.x + dN(j * shown.width)), (int)lround(shown.y + dN(j * shown.height)),
+                               (int)lround(shown.width * (1 + dN(j))), (int)lround(shown.height * (1 + dN(j))));
+                    general.push_back({0, 77, 0.6f, g & cv::Rect(0, 0, (int)W, (int)H)});
+                }
+            }
+            if (p) for (auto& dc : decoys) {
+                cv::Rect db; float ds;
+                if (decoy_box(*p, dc, use_zoom ? &zoom_roi : nullptr, db, ds)) {
+                    found.push_back({0, 77, ds, db});
+                    decoy_frames++;
+                    if (dU() < 0.005) general.push_back({0, 77, 0.4f, db});
+                }
+            }
             if (U() < 0.003) {   // a false box now and then
                 double h = 20 + 100 * U(), w = h / (0.8 + 0.8 * U());
                 found.push_back({0, 77, (float)(0.25 + 0.35 * U()), cv::Rect((int)(U() * (W - w)), (int)(U() * (H - h)), (int)w, (int)h)});
@@ -488,6 +607,17 @@ int main(int argc, char** argv) {
             if (vis) visible_frames++; if (vis && !found.empty()) detected_frames++;
             truth_vis_now = vis;
             if (seeker.search_req != search_seen) { search_seen = seeker.search_req; follow.restart_search(mnow); }
+#ifndef OLD_CODE
+            if (seeker.reject_req != reject_seen) {
+                reject_seen = seeker.reject_req;
+                follow.reject();
+                if (hypot(mx - robu.x, my - robu.y) < 100 && vis) {
+                    rejects_doll++;
+                    events.push_back({now / 1000.0, "SIM: set aside the real doll"});
+                }
+            }
+            follow.general(general, mnow);
+#endif
             follow.max_height_cm = SEEK_MAX_HEIGHT_CM;
             follow.update(found, (int)W, (int)H, F, mnow, rpan, rtilt, SEEK_TILT_MAX);
             zoom_pending = follow.zoom(mnow, (int)W, (int)H, F, zoom_roi);
@@ -501,6 +631,11 @@ int main(int argc, char** argv) {
             v.passes = follow.search_passes();
             follow.last_sighting(v.meas_t, v.meas_pan, v.meas_tilt);
             follow.last_hint(v.hint_t, v.hint_pan, v.hint_dist);
+#ifndef OLD_CODE
+            v.verified = follow.verified();
+            v.doubted = follow.doubted();
+            v.rejected = follow.rejected();
+#endif
             seeker.view(v);
             if (seeker.on() && seeker.owns_head()) { rpan = seeker.pan; rtilt = seeker.tilt; }
             if (tc_on && seeker.on() && p && seeker.wheels_still_ms(mnow) >= TURN_CHECK_STILL_MS) {
@@ -510,16 +645,33 @@ int main(int argc, char** argv) {
                 if (st) {
                     SimFeat nf{p->th * 180 / M_PI + p->pan - 90, p->x + TC_CAM * cos(p->th), p->y + TC_CAM * sin(p->th)};
                     auto feat = [&]() { return nf; };
+                    // a pair of views matches or not, and with the same error, each time it is tried (ORB on the
+                    // same two scenes: on the ride a failed pair kept failing, a matched one agreed to 0.1 degree)
                     auto match = [&](const SimFeat& a, const SimFeat& b, double moved_cm, double, double& meas) {
                         bool moved = moved_cm >= TURN_MATCH_MOTION_CM;
                         double va = b.psi * M_PI / 180, D = ray(b.cx, b.cy, va, false);
-                        if (D < 30 || tcU() < (moved ? TC_FAIL_MOVED : TC_FAIL)) return false;
+                        if (D < 30) return false;
+                        array<long, 6> k{lround(a.cx * 10), lround(a.cy * 10), lround(a.psi * 100), lround(b.cx), lround(b.cy), lround(b.psi)};
+                        auto it = tc_pairs.find(k);
+                        if (it == tc_pairs.end()) {
+                            // across a drive the views' motion is solved only with the drive along the view (ride
+                            // 20261227_102818: within 20 degrees good matches, 20-40 mostly wrong ones, beyond none)
+                            double off = 0;
+                            if (moved) {
+                                off = fabs(remainder(atan2(b.cy - a.cy, b.cx - a.cx) * 180 / M_PI - b.psi, 360.0));
+                                off = min(off, 180 - off);
+                            }
+                            bool ok = tcU() >= (moved ? TC_FAIL_MOVED : TC_FAIL) && off <= 40;
+                            double sd = moved ? (off > 20 ? 8.0 : TC_NOISE_MOVED) : TC_NOISE;
+                            it = tc_pairs.emplace(k, make_pair(ok, tcN(sd))).first;
+                        }
+                        if (!it->second.first) return false;
                         if (moved) {   // the two views' motion solved: the rotation, with its own noise
-                            meas = remainder(b.psi - a.psi, 360.0) + tcN(TC_NOISE_MOVED);
+                            meas = remainder(b.psi - a.psi, 360.0) + it->second.second;
                             return true;
                         }
                         double lat = -(b.cx - a.cx) * sin(va) + (b.cy - a.cy) * cos(va);   // the camera moved left
-                        meas = remainder(b.psi - a.psi, 360.0) + atan2(lat, D) * 180 / M_PI + tcN(TC_NOISE);
+                        meas = remainder(b.psi - a.psi, 360.0) + atan2(lat, D) * 180 / M_PI + it->second.second;
                         return true;
                     };
                     double corr;
@@ -540,7 +692,16 @@ int main(int argc, char** argv) {
             int code = seeker.code();
             time_in[code] += 0.002;
             if (code == 7) { if (!arrived_since) arrived_since = now; } else arrived_since = 0;
-            if (t_arrive < 0 && code == 7) { t_arrive = now / 1000.0; arrive_true_dist = hypot(mx - robu.x, my - robu.y) - R_BOT; }
+            if (code == 7 && !was_arrived) {   // an arrival: at the doll, or a false one (a decoy, a false sighting)
+                double ad = hypot(mx - robu.x, my - robu.y) - R_BOT;
+                if (ad < 60) { if (t_arrive < 0) { t_arrive = now / 1000.0; arrive_true_dist = ad; } }
+                else {   // (again at the same place within 30 s: the same one)
+                    if (now - last_false_t > 30000 || hypot(robu.x - last_false_x, robu.y - last_false_y) > 60) false_arrivals++;
+                    last_false_t = now; last_false_x = robu.x; last_false_y = robu.y;
+                    events.push_back({now / 1000.0, "SIM: FALSE ARRIVAL " + to_string((int)ad) + " cm from the doll"});
+                }
+            }
+            was_arrived = code == 7;
             if (arrived_since && now - arrived_since > 4000 && hypot(mx - robu.x, my - robu.y) < 90) finished = true;
             string rm = room_of(robu.x, robu.y);
             if (room_path.empty() || room_path.back().second != rm) room_path.push_back({now / 1000.0, rm});
@@ -579,14 +740,41 @@ int main(int argc, char** argv) {
     }
     // ---- the result ----
     bool found_it = t_arrive >= 0 && arrive_true_dist < 60;
+#ifndef OLD_CODE
+    const int REJECTS = seeker.reject_n_;
+#else
+    const int REJECTS = 0;
+#endif
+    // the turn check's still moments: with a same-spot try / a match, across a drive / a match; first-match errors
+    int ms_same = 0, ms_same_ok = 0, ms_moved = 0, ms_moved_ok = 0;
+    vector<double> first_err;
+    for (size_t i = 0; i < tc_tries.size();) {
+        size_t j = i;
+        while (j + 1 < tc_tries.size() && tc_tries[j + 1].t - tc_tries[j].t <= 300) j++;
+        bool s = false, so = false, m = false, mo = false, firstm = false;
+        for (size_t k = i; k <= j; k++) {
+            auto& q = tc_tries[k];
+            if (q.moved) { m = true; mo |= q.matched; } else { s = true; so |= q.matched; }
+            if (q.matched && !q.moved && !firstm) { firstm = true; first_err.push_back(fabs(q.err)); }
+        }
+        ms_same += s; ms_same_ok += so; ms_moved += m; ms_moved_ok += mo;
+        i = j + 1;
+    }
+    sort(first_err.begin(), first_err.end());
+    auto pct = [&](double q) { return first_err.empty() ? -1.0 : first_err[min(first_err.size() - 1, (size_t)(q * first_err.size()))]; };
     FILE* o = fopen(argv[3], "w");
     fprintf(o, "{\"scenario\":\"%s\",\"seed\":%d,\"max_s\":%.0f,\"detector_scale\":%.2f,\n", esc(argv[1]).c_str(), seed, T, DET_SCALE);
     fprintf(o, "\"result\":{\"found\":%s,\"t_first_seen\":%.1f,\"t_first_confirm\":%.1f,\"t_arrive\":%.1f,\"arrive_dist_cm\":%.0f,"
-               "\"collisions\":%d,\"doll_touches\":%d,\"false_sightings\":%d,\"travelled_m\":%.1f,\"sim_s\":%.1f,\"detect_rate\":%.3f,\"explore_legs\":%d,\"look_behind\":%d,\"turn_checks\":%d,\"turn_fixes\":%d},\n",
+               "\"collisions\":%d,\"doll_touches\":%d,\"false_sightings\":%d,\"travelled_m\":%.1f,\"sim_s\":%.1f,\"detect_rate\":%.3f,\"explore_legs\":%d,\"look_behind\":%d,\"turn_checks\":%d,\"turn_fixes\":%d,"
+               "\"false_arrivals\":%d,\"rejects\":%d,\"rejects_doll\":%d,\"decoys\":%d,\"decoy_frames\":%d,"
+               "\"tc_moments_same\":%d,\"tc_moments_same_ok\":%d,\"tc_moments_moved\":%d,\"tc_moments_moved_ok\":%d,"
+               "\"tc_first_err\":[%.1f,%.1f,%.1f]},\n",
             found_it ? "true" : "false", t_first_seen, t_first_confirm, t_arrive, arrive_true_dist, robu.hits, robu.doll_touches, false_confirms,
             robu.travelled / 100, now / 1000.0, visible_frames ? (double)detected_frames / visible_frames : 0.0,
             (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("exploring") != string::npos; }),
-            (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("look behind") != string::npos; }), tc.tried, tc.fixed);
+            (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("look behind") != string::npos; }), tc.tried, tc.fixed,
+            false_arrivals, REJECTS, rejects_doll, (int)decoys.size(), decoy_frames, ms_same, ms_same_ok, ms_moved, ms_moved_ok,
+            pct(0.5), pct(0.75), pct(0.9));
     fprintf(o, "\"time_in\":{");
     bool first = true;
     for (auto& kv : time_in) { fprintf(o, "%s\"%s\":%.1f", first ? "" : ",", MickeySeeker::text(kv.first), kv.second); first = false; }
@@ -620,9 +808,9 @@ int main(int argc, char** argv) {
     fclose(o);
     if (getenv("SIM_ODO_DEBUG"))
         for (int i = 0; i < 5; i++) fprintf(stderr, "ODO %s %d %.1f\n", ODO_NAME[i], odo_n[i], odo_err2[i]);
-    printf("%s seed %d: %s in %.1f s (first sighting %.1f s), %.1f m, collisions %d, false sightings %d, rooms",
+    printf("%s seed %d: %s in %.1f s (first sighting %.1f s), %.1f m, collisions %d, false sightings %d, false arrivals %d, set aside %d, rooms",
            argv[1], seed, found_it ? "FOUND" : "not found", found_it ? t_arrive : now / 1000.0, t_first_confirm, robu.travelled / 100,
-           robu.hits, false_confirms);
+           robu.hits, false_confirms, false_arrivals, REJECTS);
     for (auto& r : room_path) printf(" %s", r.second.c_str());
     printf("\n");
     return 0;

@@ -76,6 +76,18 @@ struct ExploreMap {
             for (int di = -1; di <= 1; di++)
                 if (i + di >= 0 && j + dj >= 0 && i + di < MAP_N && j + dj < MAP_N) tried[at(i + di, j + dj)] = now ? now : 1;
     }
+    // the floor within r cm of x, y not a goal for keep_ms (at most MAP_RETRY_MS): a goal the way to which keeps failing
+    void set_aside(double x, double y, double r, unsigned now, unsigned keep_ms) {
+        int ci, cj;
+        if (!cell(x, y, ci, cj)) return;
+        int n = (int)std::ceil(r / MAP_CELL_CM);
+        uint32_t t = now - (MAP_RETRY_MS - std::min(keep_ms, MAP_RETRY_MS));   // was_tried for keep_ms from now
+        for (int dj = -n; dj <= n; dj++)
+            for (int di = -n; di <= n; di++) {
+                int i = ci + di, j = cj + dj;
+                if (i >= 0 && j >= 0 && i < MAP_N && j < MAP_N && hypot(di, dj) * MAP_CELL_CM <= r) tried[at(i, j)] = t ? t : 1;
+            }
+    }
     bool was_tried(int i, int j, unsigned now) const {
         uint32_t t = tried[at(i, j)];
         return t && now - t < MAP_RETRY_MS;

@@ -70,7 +70,8 @@ public:
         system_ = open("system.csv", "t_ms,cpu_pct,temp_c,throttled,wifi_dbm,arm_mhz,core_v");
         events_ = open("events.csv", "t_ms,event");
         mickey_ = open("mickey.csv", "t_ms,pass,look,roi_x,roi_y,roi_w,roi_h,boxes,seen,count,dist_cm,fill,meas_ms,meas_pan,"
-                                     "meas_tilt,hint_ms,hint_pan,hint_dist_cm,head_pan,head_tilt,seek_phase,seek_heading");
+                                     "meas_tilt,hint_ms,hint_pan,hint_dist_cm,head_pan,head_tilt,seek_phase,seek_heading,"
+                                     "verified,doubted,rejected");
         objects_ = open("objects.csv", "t_ms,pass,boxes,head_pan,head_tilt,seek_on,seek_heading,seek_x,seek_y");
         turn_ = open("turn.csv", "t_ms,key_ms,moved_cm,pred_deg,matched,meas_deg,inliers,applied,corr_deg,heading,head_pan");
         if (!drive_ || !floor_ || !system_ || !events_ || !mickey_ || !objects_ || !turn_) { stop(); return false; }
@@ -141,14 +142,14 @@ public:
     void mickey(unsigned now, unsigned long long pass, bool zoom, const cv::Rect& roi, const std::string& boxes,
                 bool seen, int count, double dist, double fill, unsigned meas_t, double meas_pan, double meas_tilt,
                 unsigned hint_t, double hint_pan, double hint_dist, int head_pan, int head_tilt, int phase,
-                double heading)
+                double heading, int verify = 0)   // verify: bits 1 verified, 2 doubted, 4 set aside (follow_target.h)
     {
         if (!mickey_) return;
         auto tt = [this](unsigned x) { return x ? (long)x - (long)t0_ : 0L; };
-        fprintf(mickey_, "%u,%llu,%s,%d,%d,%d,%d,%s,%d,%d,%.0f,%.3f,%ld,%.1f,%.1f,%ld,%.1f,%.0f,%d,%d,%d,%.1f\n", t(now),
+        fprintf(mickey_, "%u,%llu,%s,%d,%d,%d,%d,%s,%d,%d,%.0f,%.3f,%ld,%.1f,%.1f,%ld,%.1f,%.0f,%d,%d,%d,%.1f,%d,%d,%d\n", t(now),
                 pass, zoom ? "zoom" : "whole", roi.x, roi.y, roi.width, roi.height, boxes.c_str(), seen, count, dist,
                 fill, tt(meas_t), meas_pan, meas_tilt, tt(hint_t), hint_pan, hint_dist, head_pan, head_tilt, phase,
-                heading);
+                heading, verify & 1, (verify >> 1) & 1, (verify >> 2) & 1);
     }
     // one detection pass of the whole frame (see objects.csv above)
     void objects(unsigned now, unsigned long long pass, const std::string& boxes, int head_pan, int head_tilt, bool seek_on,
