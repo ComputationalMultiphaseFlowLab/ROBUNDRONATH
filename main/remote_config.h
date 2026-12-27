@@ -19,7 +19,13 @@ static const Uint32 RENDER_MS = 16;          // redraw at most about 60 times a 
                                              // video), and only when something shown has changed
 static const Uint32 REDRAW_MS = 1000;        // ... or at least this often
 static const Uint32 LINK_TIMEOUT_MS = 1000;  // no reply for this long: link shown as lost
-static const int SPEED_STEP = 25, SPEED_MIN = 300, SPEED_MAX = 500;   // as WHEEL_MAX_SPEED (motor.h)
+static const int SPEED_STEP = 25, SPEED_MIN = 270, SPEED_MAX = 500;   // as WHEEL_MAX_SPEED (motor.h)
+// remote control, driving ahead: something this close ahead (the sonar, the head about straight and level; the
+// floor camera, if on) is shown on the video, yellow then red; with the straight lock on ROBU slows down from
+// GUARD_SLOW_CM to the lowest speed at GUARD_RED_CM, and under GUARD_STOP_CM (GUARD_STOP_MS on end) stops going ahead
+static const double GUARD_WARN_CM = 60, GUARD_RED_CM = 30, GUARD_SLOW_CM = 80, GUARD_STOP_CM = 18;
+static const unsigned GUARD_STOP_MS = 150, GUARD_FLOOR_FRESH_MS = 400;
+static const double GUARD_HALF_CM = 12;   // the floor camera: across ROBU's width (half, and some)
 static const int GEAR_PWM[7] = {0, 380, 410, 440, 460, 480, 500};   // keys 1-6
 static const int MAX_BALANCE = 40;          // as WHEEL_BALANCE_MAX in motor.h on ROBU
 static const int BALANCE_POINTS = 5;         // as WHEEL_BALANCE_POINTS: +5 PWM per press

@@ -30,6 +30,7 @@ static const int      MAP_OCC_FREE   = -1;      // a sonar ray through a cell
 static const int      MAP_OCC_HIT    = 4;       // an echo from it
 static const int      MAP_OCC_MIN    = -20, MAP_OCC_MAX = 12;   // (a low top: a doorway filled by doorpost echoes clears)
 static const int      MAP_OCC_BLOCKED = 3;      // this or more: blocked
+static bool           MAP_VIEW_STOP_ANY = false; // the camera's view stops at any sign of a wall (as before; simulator knob)
 static const double   MAP_CONE_DEG   = 7;       // the sonar cone's half width counted (HC-SR04: about 15)
 static const double   MAP_SONAR_FAR_CM = 250;   // rays mark free up to this (beyond: too wide a cone)
 static const double   MAP_NO_ECHO_CM = 60;      // no echo (open, or a wall met at a slant: the sound glances off):
@@ -211,21 +212,36 @@ struct ExploreMap {
                 int i, j;
                 if (!cell(x + r * c, y + r * s, i, j)) break;
                 seen[at(i, j)] = t;
-                if (o(at(i, j)) > 0) break;   // any sign of a wall: what is behind it is not seen
+                if (o(at(i, j)) >= (MAP_VIEW_STOP_ANY ? 1 : MAP_OCC_BLOCKED)) break;   // a wall: what is behind it is not seen (one stray echo
+                                                           // stopped every look there: ride 20261227_135715, 14 looks)
             }
         }
     }
 
     // a wall on the map within cm ahead of x, y going world_deg, in a corridor ROBU's width: a bumper from the map,
     // for drives the sonar can miss (a wall met at a slant gives no echo)
-    bool wall_ahead(double x, double y, double world_deg, double cm) const {
+    // which of ROBU's three lanes (1 right, 2 middle, 4 left: MAP_BUMP_HALF_CM apart) has a wall within cm ahead
+    int lanes_blocked(double x, double y, double world_deg, double cm) const {
         double a = world_deg * M_PI / 180, c = cos(a), s = sin(a);
-        for (double side = -MAP_BUMP_HALF_CM; side <= MAP_BUMP_HALF_CM + 0.1; side += MAP_BUMP_HALF_CM)   // ROBU's width
+        int m = 0, bit = 1;
+        for (double side = -MAP_BUMP_HALF_CM; side <= MAP_BUMP_HALF_CM + 0.1; side += MAP_BUMP_HALF_CM, bit <<= 1)
+            for (double r = 12; r <= cm; r += MAP_CELL_CM / 2) {
+                int i, j;
+                if (!cell(x + r * c - side * s, y + r * s + side * c, i, j) || blocked(i, j)) { m |= bit; break; }
+            }
+        return m;
+    }
+    // sides_only: the middle lane left out (the sonar has just read clear along it)
+    bool wall_ahead(double x, double y, double world_deg, double cm, bool sides_only = false) const {
+        double a = world_deg * M_PI / 180, c = cos(a), s = sin(a);
+        for (double side = -MAP_BUMP_HALF_CM; side <= MAP_BUMP_HALF_CM + 0.1; side += MAP_BUMP_HALF_CM) {   // ROBU's width
+            if (sides_only && fabs(side) < 1) continue;
             for (double r = 12; r <= cm; r += MAP_CELL_CM / 2) {
                 int i, j;
                 if (!cell(x + r * c - side * s, y + r * s + side * c, i, j)) return true;
                 if (blocked(i, j)) return true;
             }
+        }
         return false;
     }
 

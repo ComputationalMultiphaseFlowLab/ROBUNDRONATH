@@ -165,6 +165,7 @@ public:
         steady_base_ = -1;
         steady_since_ = now;
         learned_ = false;
+        held_ = true;
     }
     void stop() { on_ = false; }
     bool active() const { return on_; }
@@ -197,7 +198,11 @@ public:
 
         // learning: on steady straight driving, move the integral's share into the table
         if (base != steady_base_) { steady_base_ = base; steady_since_ = now; }
-        if (learning && balance == 0 && !starting && now - steady_since_ >= 300 && fabs(e_) < 3 && dt > 0) {
+        // not below the table's lowest power, nor while a wheel is held at what starts it (or capped): the ratio
+        // asked for then is not what the wheels get, and the table learned nonsense (2026-12-27: driving at 270-345,
+        // the 350 entry went from 1.17 to 1.65 and each drive pulled away to the left)
+        bool fair = base >= cal.pwm[0] && !held_;
+        if (learning && fair && balance == 0 && !starting && now - steady_since_ >= 300 && fabs(e_) < 3 && dt > 0) {
             double before = cal.at(d_, base);
             cal.learn(d_, base, before * exp(integ_), dt / learn_s);
             integ_ -= log(cal.at(d_, base) / before);
@@ -210,6 +215,7 @@ public:
         // a carpet or a low battery needs more than the measurement)
         const int* sp = cal.start_pwm[d_];
         int fl = (int)(sp[0] * start_margin), fr = (int)(sp[1] * start_margin);
+        held_ = (sp[0] > 0 && left < fl) || (sp[1] > 0 && right < fr) || left > max_pwm || right > max_pwm;
         if (sp[0] > 0 && left < fl) left = fl;
         if (sp[1] > 0 && right < fr) right = fr;
         if (left > max_pwm) left = max_pwm;
@@ -243,7 +249,7 @@ public:
     int dir_index() const { return d_; }
 
 private:
-    bool on_ = false, learned_ = false;
+    bool on_ = false, learned_ = false, held_ = true;   // held_: a wheel was held at its least (or most) power
     int d_ = 0, steady_base_ = -1;
     unsigned t0_ = 0, last_t_ = 0, steady_since_ = 0;
     long el0_ = 0, er0_ = 0, last_el_ = 0, last_er_ = 0;

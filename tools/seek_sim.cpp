@@ -30,6 +30,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <random>
 #include <sstream>
 #include <string>
@@ -52,6 +53,23 @@ struct Room { string name; double x0, y0, x1, y1; };
 vector<Seg> walls;
 vector<Room> rooms;
 double mx = 0, my = 0;                       // Mickey (on the floor)
+// SIM_MOVE=1: the doll carried about its room once ROBU has first reached it (ride 20261227_135715: picked up and set
+// down elsewhere, or walked along low): it rests SIM_REST_S (4-12 s), then goes 80-300 cm at 20-60 cm/s to a place
+// with room round it; carried, a hand covers part of it (the Mickey model finds it MOVE_HIT as often, the general
+// model MOVE_VERIFY as often: 2 of the ride's 5 rejections of the real doll were with it in a hand)
+bool carried = false;
+double MOVE_HIT = 0.7, MOVE_VERIFY = 0.25, GENERAL_SCALE = 1.0;
+// The person carrying it (ride 20261227_135715: the general model saw them at 0.75-0.93 all along): walks up and
+// stands beside the doll PERSON_LEAD_MS, lifts it to their hands (mz up to HANDS_CM, LIFT_MS), carries it, lowers
+// it, stays PERSON_LEAD_MS, goes. A box 170 x 45 cm (cut by the frame as it is), the general model PERSON_P of the
+// frames it is in view. SIM_HOLD_BACK of the carries the doll is held before their body: from behind them unseen.
+// SIM_PERSON=0: no person (the doll carried by nobody, as before)
+double mz = 0;                               // the doll's height off the floor (carried)
+bool person_on = false, hold_back = false;
+double person_x = 0, person_y = 0, person_face = 0;
+double PERSON_P = 0.85, HOLD_BACK = 0.4;
+const double PERSON_H_CM = 170, PERSON_W_CM = 45, HANDS_CM = 80;
+const unsigned PERSON_LEAD_MS = 1500, LIFT_MS = 1200;
 const double SPECULAR_DEG = 40;              // the sonar hears a wall only within this of square on (or its corners)
 const double THIN_HEARD_CM = 25;             // ... and a thin leg only this close
 double ray(double x, double y, double a, bool sonar) {
@@ -140,7 +158,17 @@ double U() { return uniform_real_distribution<double>(0, 1)(rng); }
 double N(double sd) { return normal_distribution<double>(0, sd)(rng); }
 
 struct Step { unsigned at; int goal, dir, speed, balance, pan, tilt, coast, flags; double limit, stop; };
-struct Tele { unsigned at, ms, pings, ping_t; double cm; long el, er; int pan, tilt, dir, done, why; };
+struct Tele { unsigned at, ms, pings, ping_t; double cm; long el, er; int pan, tilt, dir, done, why, stalled; };
+// SIM_STALL: the share of collisions in which the wheels stall (no encoder edges) rather than slip on (ride
+// 20261227_135715: one stall at 305.8 s, against a chair leg); RCBot3 reports a powered wheel with no edges for 800 ms
+double STALL_P = 0.6;
+// RCBot3's motor ramp in brain mode (SIM_RAMP_OLD=1: as before, 300 start and 3000 PWM/s up)
+double RAMP_START = 270, RAMP_UP_STRAIGHT = 300, RAMP_UP_SPIN = 1000;
+// "with Mickey" (code 7) this near the doll (cm, from ROBU's edge) is a true arrival: ARRIVED came at the doll
+// filling the view (~40 cm); PURSUE holds ~65 cm off (with Mickey within SEEK_PURSUE_GO_CM)
+const double ARRIVE_TRUE_CM = 100;
+double FLOOR_ECHO_P = 0.75;   // SIM_FLOOR_ECHO: the sonar's floor echoes with the head tilted down (0: none)
+const unsigned ARRIVE_JUDGE_MS = 5000;   // an arrival is judged by where ROBU gets in its first 5 s
 
 // ROBU: the plant (wheels, head, sonar) and RCBot3's step handling
 // SIM_ODO_DEBUG=1: the heading error each kind of motion adds (the true turn less what the seeker's
@@ -172,6 +200,11 @@ struct Robu {
     int hits = 0, doll_touches = 0; bool was_hit = false, was_doll = false; double travelled = 0;
     std::function<void(const char*)> on_hit;   // a collision: what was hit
     double body_rate = 0, head_rate = 0;     // deg/s now (for the camera's blur)
+    double pan_rate = 0;                      // the head's pan, signed (left +): with the body's turn, the camera's in the room
+    double cam_rate = 0;                      // how fast the camera turns in the room (deg/s): the blur
+    bool stall_contact = false;               // this collision stalls the wheels
+    unsigned edge_t[2] = {0, 0};              // last encoder edge, each wheel (RCBot3's stall check)
+    int stalled = 0;
 
     void receive(const Step& s, unsigned now) {
         brain_rx = now;
@@ -186,6 +219,14 @@ struct Robu {
         // the doll is soft: an echo only close, and only now and then
         double md = hypot(mx - x, my - y), mb = fabs(remainder(atan2(my - y, mx - x) - a, 2 * M_PI)) * 180 / M_PI;
         if (md < 45 && mb < 14 && U() < 0.5) d = min(d, md - 5);
+        if (person_on) {   // the person carrying the doll: their legs
+            double pd = hypot(person_x - x, person_y - y), pb = fabs(remainder(atan2(person_y - y, person_x - x) - a, 2 * M_PI)) * 180 / M_PI;
+            if (pb < 15 && U() < 0.7) d = min(d, pd - 10);
+        }
+        // the floor: the sensor on the head, tilted down, hears it (ride 20261227_160612: at tilt 99-101 the median
+        // reading was 40 cm, 78% under 60 cm; at 96-98 a few more short readings than level)
+        if (tilt >= 99 && U() < FLOOR_ECHO_P) d = min(d, 30 + 25 * U());
+        else if (tilt >= 96 && U() < 0.05) d = min(d, 45 + 15 * U());
         dl = d;
         return d > 400 ? 500 : d + N(0.5);
     }
@@ -220,14 +261,16 @@ struct Robu {
         cam += dp > hstep ? hstep : dp < -hstep ? -hstep : dp;
         tilt += dtl > hstep ? hstep : dtl < -hstep ? -hstep : dtl;
         head_rate = max(fabs(cam - p0), fabs(tilt - t0)) / DT;
+        pan_rate = (cam - p0) / DT;
         if (fabs(cam - still_pan) > 0.05 || fabs(tilt - still_tilt) > 0.05) { still_pan = cam; still_tilt = tilt; head_still_since = now; }
-        // motors, ramping as RCBot3 (3000 PWM/s up, 8000 down, 300 to start)
+        // motors, ramping as RCBot3 in brain mode (from 270; up 300 PWM/s ahead or back, 1000 spinning; 8000 down)
         double want = tdir ? tspeed : 0;
         if (cur_dir != tdir) {
-            if (cur_pwm > 300) cur_pwm -= 8000 * DT;
-            else { cur_pwm = 0; if (tdir) cur_pwm = min(want, 300.0); cur_dir = tdir; }
+            if (cur_pwm > RAMP_START) cur_pwm -= 8000 * DT;
+            else { cur_pwm = 0; if (tdir) cur_pwm = min(want, RAMP_START); cur_dir = tdir; }
         } else if (cur_dir) {
-            if (cur_pwm < want) cur_pwm = min(want, cur_pwm + 3000 * DT); else cur_pwm = max(want, cur_pwm - 8000 * DT);
+            double up = (cur_dir == 1 || cur_dir == 4) ? RAMP_UP_STRAIGHT : RAMP_UP_SPIN;
+            if (cur_pwm < want) cur_pwm = min(want, cur_pwm + up * DT); else cur_pwm = max(want, cur_pwm - 8000 * DT);
         }
         int sl = (cur_dir == 2 || cur_dir == 4) ? -1 : 1, sr = (cur_dir == 3 || cur_dir == 4) ? -1 : 1;
         double tl, tr;
@@ -261,6 +304,7 @@ struct Robu {
         bool hit = false, doll = hypot(nx - mx, ny - my) < R_BOT + 6;   // the doll itself (soft: a touch)
         for (auto& s : walls) if (seg_dist(nx, ny, s) < R_BOT) hit = true;
         if (hit) last_contact = now;
+        if (hit && !was_hit) stall_contact = U() < STALL_P;
         if (hit && !was_hit && now - last_contact_end > 1500) {   // a new collision (not the same one again)
             hits++;
             if (on_hit) on_hit(cur_dir == 1 ? "driving ahead" : cur_dir == 4 ? "backing up" : cur_dir ? "spinning" : "coasting");
@@ -281,9 +325,14 @@ struct Robu {
         }
         th += dth;
         body_rate = fabs(dth) / DT * 180 / M_PI;
-        accl += fabs(vl * DT); accr += fabs(vr * DT);
-        while (accl >= 1) { accl -= 1; el++; }
-        while (accr >= 1) { accr -= 1; er++; }
+        cam_rate = fabs(dth / DT * 180 / M_PI + pan_rate);
+        bool stuck = was_hit && stall_contact && cur_dir == 1;   // pushing against it: the wheels held
+        if (!stuck) { accl += fabs(vl * DT); accr += fabs(vr * DT); }
+        while (accl >= 1) { accl -= 1; el++; edge_t[0] = now; }
+        while (accr >= 1) { accr -= 1; er++; edge_t[1] = now; }
+        stalled = 0;
+        for (int i = 0; i < 2; i++) if (cur_dir && cur_pwm >= 380 && now - edge_t[i] >= 800) stalled |= 1 << i;
+        if (!cur_dir) edge_t[0] = edge_t[1] = now;
         return brain_on && tele_now;
     }
 };
@@ -291,6 +340,9 @@ struct Robu {
 // ---------------- the camera and the Mickey model (measured: detect_model.py) ----------------
 const double F = 692, W = 640, H = 480, CAM_PITCH = 11.5, CAM_H = 3.6, DOLL_W = 15.2, DOLL_H = 25.4;
 double DET_SCALE = 1;
+// the blur: from how fast the camera turns in the room (the body's turn and the head's together: a head turning
+// back against a spin keeps the view still), SIM_BLUR_WORLD=0: from the body's turn alone (as before)
+bool CAM_BLUR_WORLD = true;
 // hit rate on the whole frame by box height (px); a magnified tile sees a box twice as big
 double p_hit(double h) {
     static const double HB[] = {0, 20, 25, 35, 50, 70, 100, 140, 200, 300, 2000};
@@ -299,7 +351,7 @@ double p_hit(double h) {
     return 0.99;
 }
 double score_med(double h) { return h < 35 ? 0.5 : h < 50 ? 0.5 : h < 70 ? 0.78 : 0.82; }   // ~4 m: 0.49
-struct Pose { unsigned t; double x, y, th, pan, tilt, body_rate, head_rate; };
+struct Pose { unsigned t; double x, y, th, pan, tilt, body_rate, head_rate; };   // body_rate: the camera's turn in the room
 
 // what the camera shows of the doll in a frame taken at pose p: the doll's box, or none.
 // truth_visible: in the view and not hidden (for the record), whatever the detector makes of it
@@ -307,11 +359,12 @@ bool doll_box(const Pose& p, const cv::Rect* zoom, cv::Rect& box, float& score, 
     truth_visible = false;
     double d = hypot(mx - p.x, my - p.y);
     if (d < 5) return false;
+    if (hold_back && mz > 0 && fabs(remainder(atan2(p.y - my, p.x - mx) - person_face, 2 * M_PI)) > M_PI / 2) return false;   // behind them
     double yaw = p.th + (p.pan - 90) * M_PI / 180;
     double rel = remainder(atan2(my - p.y, mx - p.x) - yaw, 2 * M_PI);
     if (fabs(rel) > 80 * M_PI / 180) return false;
     double axis_up = (90 - p.tilt) + CAM_PITCH;                            // degrees above level
-    double up = atan((DOLL_H / 2 - CAM_H) / d) * 180 / M_PI - axis_up;     // the doll's middle against the axis
+    double up = atan((mz + DOLL_H / 2 - CAM_H) / d) * 180 / M_PI - axis_up;     // the doll's middle against the axis
     double cx = W / 2 - F * tan(rel), cy = H / 2 - F * tan(up * M_PI / 180);
     double bh = F * DOLL_H / d, bw = F * DOLL_W / d;
     // hidden? rays to its left edge, middle and right edge (at the camera's height: furniture is solid)
@@ -340,6 +393,7 @@ bool doll_box(const Pose& p, const cv::Rect* zoom, cv::Rect& box, float& score, 
     bool in_zoom = zoom && cx > zoom->x && cx < zoom->x + zoom->width && cy > zoom->y && cy < zoom->y + zoom->height;
     if (zoom) p_ = in_zoom ? (bh < 150 ? p_hit(2 * bh) : 0.5 * p_hit(bh)) : 0;   // a zoom frame looks only there
     if (seen < 3) p_ *= seen == 2 ? 0.7 : 0.3;
+    if (carried) p_ *= MOVE_HIT;
     if (p.body_rate > 60) p_ *= 0.1;
     if (p.head_rate > 150) p_ *= 0.4;
     p_ *= DET_SCALE;
@@ -378,6 +432,32 @@ double p_general(double h, int cut_sides) {
     static const double PB[] = {0, 0.10, 0.69, 0.80, 0.87};
     for (int i = 0; i < 5; i++) if (h < HB[i + 1]) return PB[i];
     return 0.87;
+}
+// the general model's box on the person carrying the doll in this frame, if any (and its score)
+float person_score = 0.85f;
+bool person_box(const Pose& p, cv::Rect& box) {
+    if (!person_on) return false;
+    double d = hypot(person_x - p.x, person_y - p.y);
+    if (d < 20) return false;
+    double yaw = p.th + (p.pan - 90) * M_PI / 180;
+    double rel = remainder(atan2(person_y - p.y, person_x - p.x) - yaw, 2 * M_PI);
+    if (fabs(rel) > 75 * M_PI / 180 || blocked(p.x, p.y, person_x, person_y)) return false;
+    double axis_up = (90 - p.tilt) + CAM_PITCH;
+    double top = atan((PERSON_H_CM - CAM_H) / d) * 180 / M_PI - axis_up, bot = atan(-CAM_H / d) * 180 / M_PI - axis_up;
+    double cx = W / 2 - F * tan(rel), hw = F * PERSON_W_CM / 2 / d;
+    double y0 = H / 2 - F * tan(min(80.0, top) * M_PI / 180), y1 = H / 2 - F * tan(max(-80.0, bot) * M_PI / 180);
+    double vx0 = max(0.0, cx - hw), vx1 = min(W, cx + hw), vy0 = max(0.0, y0), vy1 = min(H, y1);
+    if (vx1 - vx0 < 15 || vy1 - vy0 < 30) return false;
+    double pp = PERSON_P;
+    if (p.body_rate > 60) pp *= 0.1;
+    if (p.head_rate > 150) pp *= 0.4;
+    if (dU() >= pp) return false;
+    box = cv::Rect((int)lround(vx0), (int)lround(vy0), (int)lround(vx1 - vx0), (int)lround(vy1 - vy0));
+    // close (cut by the frame on two sides or more: a hand, legs) the general model is unsure of them (ride
+    // 20261227_160612: 0.34-0.41 picking the doll up beside ROBU; 0.8 further off)
+    int cuts = (vx0 <= 1) + (vx1 >= W - 1) + (vy0 <= 1) + (vy1 >= H - 1);
+    person_score = cuts >= 2 ? (float)(0.3 + 0.15 * dU()) : (float)(0.7 + 0.2 * dU());
+    return true;
 }
 // the Mickey model's box on a decoy in this frame, if any
 bool decoy_box(const Pose& p, const Decoy& dc, const cv::Rect* zoom, cv::Rect& box, float& score) {
@@ -497,6 +577,15 @@ int main(int argc, char** argv) {
     SEEK_GOAL_COMMIT = envi("SIM_GOAL_COMMIT", SEEK_GOAL_COMMIT) != 0;
     SEEK_FLOOR_MAP = envi("SIM_FLOOR_MAP", SEEK_FLOOR_MAP) != 0;
     SEEK_CAM_STOP = envi("SIM_CAM_STOP", SEEK_CAM_STOP) != 0;
+#ifdef SEEK_HAS_PURSUE
+    SEEK_PURSUE = envi("SIM_PURSUE", SEEK_PURSUE) != 0;
+    SEEK_LOOK_ASIDE = envi("SIM_LOOK_ASIDE", SEEK_LOOK_ASIDE) != 0;
+    MAP_VIEW_STOP_ANY = envi("SIM_VIEW_STOP_ANY", MAP_VIEW_STOP_ANY) != 0;
+#endif
+    if (getenv("SIM_STALL")) STALL_P = atof(getenv("SIM_STALL"));
+    if (envi("SIM_RAMP_OLD", 0)) { RAMP_START = 300; RAMP_UP_STRAIGHT = RAMP_UP_SPIN = 3000; }
+    if (getenv("SIM_FLOOR_ECHO")) FLOOR_ECHO_P = atof(getenv("SIM_FLOOR_ECHO"));
+    CAM_BLUR_WORLD = envi("SIM_BLUR_WORLD", 1) != 0;
     MAP_FLOOR_HIT = (int)envi("SIM_FLOOR_HIT", MAP_FLOOR_HIT);
 #endif
 
@@ -589,13 +678,76 @@ int main(int argc, char** argv) {
     int false_arrivals = 0, decoy_frames = 0, rejects_doll = 0; bool was_arrived = false;
     unsigned last_false_t = 0; double last_false_x = 1e9, last_false_y = 1e9;
     unsigned arrived_since = 0;
+    unsigned arr_start = 0; bool arr_judged = true;
     vector<pair<double, string>> room_path;
     map<int, double> time_in;
     int detected_frames = 0, visible_frames = 0;
     double last_rec = -1, last_map = -1;
     bool finished = false;
+    // the carried doll and the follow measures (from ROBU's first arrival at it)
+    bool move_on = getenv("SIM_MOVE") && atoi(getenv("SIM_MOVE")) != 0;
+    if (getenv("SIM_MOVE_HIT")) MOVE_HIT = atof(getenv("SIM_MOVE_HIT"));
+    if (getenv("SIM_MOVE_VERIFY")) MOVE_VERIFY = atof(getenv("SIM_MOVE_VERIFY"));
+    if (getenv("SIM_GENERAL_SCALE")) GENERAL_SCALE = atof(getenv("SIM_GENERAL_SCALE"));
+    std::mt19937 mrng(seed * 92821 + 3);
+    auto mU = [&]() { return uniform_real_distribution<double>(0, 1)(mrng); };
+    double m_tx = 0, m_ty = 0, m_v = 0; unsigned m_rest_until = 0; bool m_started = false;
+    bool person_model = !getenv("SIM_PERSON") || atoi(getenv("SIM_PERSON")) != 0;
+    if (getenv("SIM_HOLD_BACK")) HOLD_BACK = atof(getenv("SIM_HOLD_BACK"));
+    if (getenv("SIM_PERSON_P")) PERSON_P = atof(getenv("SIM_PERSON_P"));
+    int m_phase = 0; unsigned m_phase_t = 0;   // 0 resting, 1 walking up, 2 lifting, 3 carrying, 4 lowering, 5 staying
+    long f_track = 0, f_carry_n = 0, f_carry_track = 0;
+    long f_n = 0, f_seen = 0, f_vis = 0, f_near = 0; int f_losses = 0, f_moves = 0; double f_unseen_s = 0;
+    vector<double> f_spells; double f_t0 = -1;
+    auto pick_target = [&]() {   // a place in the doll's room with room round it, reached in a clear line
+        string rm = room_of(mx, my);
+        const Room* R = nullptr;
+        for (auto& r : rooms) if (r.name == rm) R = &r;
+        if (!R) return false;
+        for (int k = 0; k < 400; k++) {
+            double x = R->x0 + 30 + mU() * max(1.0, R->x1 - R->x0 - 60), y = R->y0 + 30 + mU() * max(1.0, R->y1 - R->y0 - 60);
+            double d = hypot(x - mx, y - my);
+            if (d < 80 || d > 300 || blocked(mx, my, x, y)) continue;
+            bool ok = true;
+            for (auto& w : walls) if (seg_dist(x, y, w) < 30) { ok = false; break; }
+            if (!ok) continue;
+            m_tx = x; m_ty = y; m_v = 20 + 40 * mU();
+            return true;
+        }
+        return false;
+    };
 
     for (; now < T * 1000 && !finished; now += 2) {
+        if (move_on && m_started) {   // the doll: resting, or carried (by a person: walking up, lifting, ..., going)
+            if (m_phase == 0 && now >= m_rest_until) {
+                if (pick_target()) {
+                    f_moves++;
+                    person_face = atan2(m_ty - my, m_tx - mx);
+                    hold_back = mU() < HOLD_BACK;
+                    m_phase = person_model ? 1 : 3; m_phase_t = now;
+                    carried = !person_model;
+                    if (!person_model) events.push_back({now / 1000.0, "SIM: the doll is picked up"});
+                } else m_rest_until = now + 2000;
+            }
+            if (m_phase == 1 && now - m_phase_t >= PERSON_LEAD_MS) { m_phase = 2; m_phase_t = now; carried = true;
+                                                                      events.push_back({now / 1000.0, "SIM: the doll is picked up"}); }
+            if (m_phase == 2) { mz = HANDS_CM * min(1.0, (now - m_phase_t) / (double)LIFT_MS); if (now - m_phase_t >= LIFT_MS) { m_phase = 3; m_phase_t = now; } }
+            if (m_phase == 3) {
+                double dx = m_tx - mx, dy = m_ty - my, d = hypot(dx, dy), st = m_v * 0.002;
+                if (d <= st) {
+                    mx = m_tx; my = m_ty;
+                    if (person_model) { m_phase = 4; m_phase_t = now; }
+                    else { m_phase = 0; carried = false; m_rest_until = now + (unsigned)(4000 + 8000 * mU());
+                           events.push_back({now / 1000.0, "SIM: the doll is set down"}); }
+                } else { mx += dx / d * st; my += dy / d * st; }
+            }
+            if (m_phase == 4) { mz = HANDS_CM * max(0.0, 1 - (now - m_phase_t) / (double)LIFT_MS);
+                                if (now - m_phase_t >= LIFT_MS) { m_phase = 5; m_phase_t = now; mz = 0; carried = false;
+                                                                  events.push_back({now / 1000.0, "SIM: the doll is set down"}); } }
+            if (m_phase == 5 && now - m_phase_t >= PERSON_LEAD_MS) { m_phase = 0; m_rest_until = now + (unsigned)(4000 + 8000 * mU()); }
+            person_on = m_phase >= 1 && m_phase <= 5 && person_model;
+            if (person_on) { person_x = mx - 20 * cos(person_face); person_y = my - 20 * sin(person_face); }
+        }
         // ---- ROBU ----
         while (!to_robu.empty() && to_robu.front().at <= now) { robu.receive(to_robu.front(), now); to_robu.pop_front(); }
         bool fresh;
@@ -604,9 +756,9 @@ int main(int argc, char** argv) {
         if (tele_now || (robu.brain_on && now - last_tele_sent >= 20)) {
             last_tele_sent = now;
             to_mac.push_back({now + delay(), now + ROBU0, robu.pings, robu.ping_t + ROBU0, robu.sample, robu.el, robu.er,
-                              (int)lround(robu.cam), (int)lround(robu.tilt), robu.cur_dir, robu.done_goal, robu.done_why});
+                              (int)lround(robu.cam), (int)lround(robu.tilt), robu.cur_dir, robu.done_goal, robu.done_why, robu.stalled});
         }
-        hist.push_back({now, robu.x, robu.y, robu.th, robu.cam, robu.tilt, robu.body_rate, robu.head_rate});
+        hist.push_back({now, robu.x, robu.y, robu.th, robu.cam, robu.tilt, CAM_BLUR_WORLD ? robu.cam_rate : robu.body_rate, robu.head_rate});
         while (hist.size() > 300) hist.pop_front();
         // ---- the remote: telemetry (its net thread) ----
         while (!to_mac.empty() && to_mac.front().at <= now) {
@@ -630,6 +782,12 @@ int main(int argc, char** argv) {
                 }
             }
             seeker.step(mnow, t.ms, f, t.cm, t.ping_t, t.el, t.er, t.pan, t.dir);
+#ifdef SEEK_HAS_PURSUE
+            seeker.stalled(t.stalled, mnow);
+#endif
+#ifdef FOLLOW_TARGET_BODY
+            follow.body(mnow, seeker.heading());
+#endif
             bool seek = seeker.on();
             to_robu.push_back({now + delay(), seek ? seeker.goal : -1, seeker.dir, seeker.speed, seeker.balance, seeker.pan, seeker.tilt,
                                seeker.coast_ms, (seeker.lock ? 1 : 0) | (seeker.loose_stop ? 2 : 0), seeker.limit_edges, seeker.stop_cm});
@@ -649,7 +807,7 @@ int main(int argc, char** argv) {
             if (p && vis) {
                 int cuts = (shown.x <= 2) + (shown.x + shown.width >= W - 2), cutv = (shown.y <= 2) + (shown.y + shown.height >= H - 2);
                 int sides = (cuts == 2 || cutv == 2) ? 2 : (cuts + cutv > 0 ? 1 : 0);
-                double pg = p_general(shown.height, sides);
+                double pg = p_general(shown.height, sides) * GENERAL_SCALE * (carried ? MOVE_VERIFY : 1);
                 if (p->body_rate > 60) pg *= 0.1;
                 if (p->head_rate > 150) pg *= 0.4;
                 if (dU() < pg) {
@@ -659,6 +817,7 @@ int main(int argc, char** argv) {
                     general.push_back({0, 77, 0.6f, g & cv::Rect(0, 0, (int)W, (int)H)});
                 }
             }
+            if (p) { cv::Rect pb; if (person_box(*p, pb)) general.push_back({0, 0, person_score, pb}); }
             if (p) for (auto& dc : decoys) {
                 cv::Rect db; float ds;
                 if (decoy_box(*p, dc, use_zoom ? &zoom_roi : nullptr, db, ds)) {
@@ -686,7 +845,11 @@ int main(int argc, char** argv) {
             follow.general(general, mnow);
 #endif
             follow.max_height_cm = SEEK_MAX_HEIGHT_CM;
+#ifdef SEEK_HAS_PURSUE
+            follow.update(found, (int)W, (int)H, F, mnow, rpan, rtilt, seeker.follow_tilt_max(SEEK_TILT_MAX));
+#else
             follow.update(found, (int)W, (int)H, F, mnow, rpan, rtilt, SEEK_TILT_MAX);
+#endif
             zoom_pending = follow.zoom(mnow, (int)W, (int)H, F, zoom_roi);
             DollView v;
             v.at = mnow;
@@ -702,6 +865,10 @@ int main(int argc, char** argv) {
             v.verified = follow.verified();
             v.doubted = follow.doubted();
             v.rejected = follow.rejected();
+#endif
+#ifdef FOLLOW_TARGET_BODY
+            v.track_ok = follow.track_pan(mnow, v.track_pan);
+            v.carrier = follow.carrier(mnow, v.carrier_pan, v.carrier_dist);
 #endif
             seeker.view(v);
             if (seeker.on() && seeker.owns_head()) { rpan = seeker.pan; rtilt = seeker.tilt; }
@@ -778,21 +945,41 @@ int main(int argc, char** argv) {
             int code = seeker.code();
             time_in[code] += 0.002;
             if (code == 7) { if (!arrived_since) arrived_since = now; } else arrived_since = 0;
-            if (code == 7 && !was_arrived) {   // an arrival: at the doll, or a false one (a decoy, a false sighting)
+            if (code == 7 && !was_arrived) { arr_start = now; arr_judged = false; }
+            if (code == 7 && !arr_judged) {   // an arrival: at the doll (within its first ARRIVE_JUDGE_MS), or a false one
                 double ad = hypot(mx - robu.x, my - robu.y) - R_BOT;
-                if (ad < 60) { if (t_arrive < 0) { t_arrive = now / 1000.0; arrive_true_dist = ad; } }
-                else {   // (again at the same place within 30 s: the same one)
+                if (ad < ARRIVE_TRUE_CM) {
+                    arr_judged = true;
+                    if (t_arrive < 0) { t_arrive = now / 1000.0; arrive_true_dist = ad; }
+                    if (move_on && !m_started) { m_started = true; m_rest_until = now + 3000; f_t0 = now / 1000.0; }
+                } else if (now - arr_start >= ARRIVE_JUDGE_MS) {   // (again at the same place within 30 s: the same one)
+                    arr_judged = true;
                     if (now - last_false_t > 30000 || hypot(robu.x - last_false_x, robu.y - last_false_y) > 60) false_arrivals++;
                     last_false_t = now; last_false_x = robu.x; last_false_y = robu.y;
                     events.push_back({now / 1000.0, "SIM: FALSE ARRIVAL " + to_string((int)ad) + " cm from the doll"});
                 }
             }
             was_arrived = code == 7;
-            if (arrived_since && now - arrived_since > 4000 && hypot(mx - robu.x, my - robu.y) < 90) finished = true;
+            if (!move_on && arrived_since && now - arrived_since > 4000 && hypot(mx - robu.x, my - robu.y) < 90) finished = true;
             string rm = room_of(robu.x, robu.y);
             if (room_path.empty() || room_path.back().second != rm) room_path.push_back({now / 1000.0, rm});
             if (now / 1000.0 - last_rec >= 0.1) {
                 last_rec = now / 1000.0;
+                if (m_started) {   // following: the doll in view and tracked, near; spells unseen
+                    bool sn = follow.seen(mac(now), SEEK_SEEN_MS), tr = sn;
+#ifdef FOLLOW_TARGET_BODY
+                    double cpan, cdist;
+                    if (!tr && person_on && follow.carrier(mac(now), cpan, cdist)) {
+                        double yaw = robu.th + (cpan - 90) * M_PI / 180;
+                        tr = fabs(remainder(atan2(person_y - robu.y, person_x - robu.x) - yaw, 2 * M_PI)) < 20 * M_PI / 180;
+                    }
+#endif
+                    if (carried) { f_carry_n++; f_carry_track += tr; }
+                    f_n++; f_seen += sn; f_track += tr; f_vis += truth_vis_now; f_near += hypot(mx - robu.x, my - robu.y) < 120;
+                    sn = tr;   // a loss: neither the doll nor the person carrying it
+                    if (!sn) f_unseen_s += 0.1;
+                    else { if (f_unseen_s >= 2) { f_losses++; f_spells.push_back(f_unseen_s); } f_unseen_s = 0; }
+                }
                 if (started) {   // the seeker's place, in the world: how far off it has drifted (and its heading)
                     double r = f_rot * M_PI / 180, ex = f_x0 + seeker.x_ * cos(r) - seeker.y_ * sin(r), ey = f_y0 + seeker.x_ * sin(r) + seeker.y_ * cos(r);
                     pose_err.push_back(hypot(ex - robu.x, ey - robu.y));
@@ -830,7 +1017,7 @@ int main(int argc, char** argv) {
         }
     }
     // ---- the result ----
-    bool found_it = t_arrive >= 0 && arrive_true_dist < 60;
+    bool found_it = t_arrive >= 0 && arrive_true_dist < ARRIVE_TRUE_CM;
 #ifndef OLD_CODE
     const int REJECTS = seeker.reject_n_;
 #else
@@ -860,13 +1047,17 @@ int main(int argc, char** argv) {
                "\"collisions\":%d,\"doll_touches\":%d,\"false_sightings\":%d,\"travelled_m\":%.1f,\"sim_s\":%.1f,\"detect_rate\":%.3f,\"explore_legs\":%d,\"look_behind\":%d,\"turn_checks\":%d,\"turn_fixes\":%d,"
                "\"false_arrivals\":%d,\"rejects\":%d,\"rejects_doll\":%d,\"decoys\":%d,\"decoy_frames\":%d,"
                "\"tc_moments_same\":%d,\"tc_moments_same_ok\":%d,\"tc_moments_moved\":%d,\"tc_moments_moved_ok\":%d,"
-               "\"tc_first_err\":[%.1f,%.1f,%.1f],\"floor_frames\":%ld,\"pose_err\":[%.0f,%.0f],\"head_err\":[%.0f,%.0f]},\n",
+               "\"tc_first_err\":[%.1f,%.1f,%.1f],\"floor_frames\":%ld,\"pose_err\":[%.0f,%.0f],\"head_err\":[%.0f,%.0f],"
+               "\"follow\":{\"t0\":%.1f,\"moves\":%d,\"seen\":%.3f,\"visible\":%.3f,\"near\":%.3f,\"losses\":%d,\"lost_s\":%.1f,\"lost_max_s\":%.1f,\"track\":%.3f,\"carry_track\":%.3f}},\n",
             found_it ? "true" : "false", t_first_seen, t_first_confirm, t_arrive, arrive_true_dist, robu.hits, robu.doll_touches, false_confirms,
             robu.travelled / 100, now / 1000.0, visible_frames ? (double)detected_frames / visible_frames : 0.0,
             (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("exploring") != string::npos; }),
             (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("look behind") != string::npos; }), tc.tried, tc.fixed,
             false_arrivals, REJECTS, rejects_doll, (int)decoys.size(), decoy_frames, ms_same, ms_same_ok, ms_moved, ms_moved_ok,
-            pct(0.5), pct(0.75), pct(0.9), floor_frames, qv(pose_err, 0.5), qv(pose_err, 0.9), qv(head_err, 0.5), qv(head_err, 0.9));
+            pct(0.5), pct(0.75), pct(0.9), floor_frames, qv(pose_err, 0.5), qv(pose_err, 0.9), qv(head_err, 0.5), qv(head_err, 0.9),
+            f_t0, f_moves, f_n ? (double)f_seen / f_n : -1.0, f_n ? (double)f_vis / f_n : -1.0, f_n ? (double)f_near / f_n : -1.0, f_losses + (f_unseen_s >= 2 ? 1 : 0),
+            accumulate(f_spells.begin(), f_spells.end(), 0.0) + (f_unseen_s >= 2 ? f_unseen_s : 0), max(f_unseen_s, f_spells.empty() ? 0.0 : *max_element(f_spells.begin(), f_spells.end())),
+            f_n ? (double)f_track / f_n : -1.0, f_carry_n ? (double)f_carry_track / f_carry_n : -1.0);
     fprintf(o, "\"time_in\":{");
     bool first = true;
     for (auto& kv : time_in) { fprintf(o, "%s\"%s\":%.1f", first ? "" : ",", MickeySeeker::text(kv.first), kv.second); first = false; }

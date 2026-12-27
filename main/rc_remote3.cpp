@@ -559,6 +559,7 @@ int main(int argc, char** argv) {
                                 seeker.robu_done(dg, dw, now, ms);
                             }
                             seeker.step(now, ms, fresh, cm, ping_t, el, er, hp, d);
+                            seeker.stalled(st, now);   // a wheel stalled: something in the way
                         }
                         if (want && !seeker.on() && !avoider.on() && !was_on) {   // on (once per request: if it stops
                             last_done = dg;                        // itself, RT again starts it)
@@ -619,6 +620,12 @@ int main(int argc, char** argv) {
     std::vector<Detection> video_found;       // the shown frame's detections, in frame pixels
     cv::Rect zoom_shown;                      // Follow Mickey's magnified look at it (empty: none)
     FloorResult floor_res;                    // the shown frame's floor boundary
+    double floor_guard_cm = -1;               // the floor camera: nearest across ROBU's width ahead (-1 none)
+    Uint32 floor_guard_at = 0;
+    double guard_cm = -1;                     // remote control: nearest thing ahead (-1 none, or not driving ahead)
+    int guard_level = 0;                      // 0 none, 1 near (yellow), 2 close (red)
+    bool guard_slow = false, guard_stop = false;
+    Uint32 guard_close_since = 0;
     Uint32 floor_sample_at = 0;
     double floor_sample_d = -1;               // the ultrasonic distance of the last calibration sample
     int robu_pan = -1, robu_tilt = -1;        // where ROBU's head is (-1: older RCBot3)
@@ -897,6 +904,37 @@ int main(int argc, char** argv) {
         // a held drive key wins over the stick
         int dir = !held.empty() ? held.back() : stick_dir;
         int drive_speed = held.empty() && stick_dir ? stick_speed : speed;
+        {   // remote control, driving ahead: what is close ahead shown on the video; the straight lock on: slower,
+            // and no further ahead when very close (turning and backing up still work)
+            bool rc = !seek_req && !auto_req && !robu_auto;
+            bool fresh = last_telemetry && now - last_telemetry < LINK_TIMEOUT_MS && robu_pan >= 0 && now - robu_still_at < 500;
+            bool sonar_ahead = fresh && std::abs(robu_pan - 90) <= 15 && robu_tilt <= 97 && robu_tilt >= 82;
+            double near = sonar_ahead && robu_dist > 0 ? robu_dist : -1;
+            if (floor_guard_cm > 0 && now - floor_guard_at < GUARD_FLOOR_FRESH_MS && (near < 0 || floor_guard_cm < near))
+                near = floor_guard_cm;
+            bool ahead = rc && (dir == 1 || robu_dir == 1);
+            guard_cm = ahead ? near : -1;
+            guard_level = guard_cm <= 0 ? 0 : guard_cm < GUARD_RED_CM ? 2 : guard_cm < GUARD_WARN_CM ? 1 : 0;
+            guard_slow = guard_stop = false;
+            if (ahead && wheel_lock && dir == 1 && guard_cm > 0) {
+                if (guard_cm < GUARD_SLOW_CM) {
+                    double f = std::max(0.0, std::min(1.0, (guard_cm - GUARD_RED_CM) / (GUARD_SLOW_CM - GUARD_RED_CM)));
+                    int cap = SPEED_MIN + 5 * (int)lround((drive_speed - SPEED_MIN) * f / 5);
+                    if (cap < drive_speed) { drive_speed = std::max(SPEED_MIN, cap); guard_slow = true; }
+                }
+                if (guard_cm < GUARD_STOP_CM) {
+                    if (!guard_close_since) guard_close_since = now ? now : 1;
+                    if (now - guard_close_since >= GUARD_STOP_MS) {
+                        if (sent_dir == 1) {
+                            printf("Something %.0f cm ahead: stopped (turn or back up)\n", guard_cm);
+                            ride.event(now, "guard: stopped, something %.0f cm ahead", guard_cm);
+                        }
+                        dir = 0;
+                        guard_stop = true;
+                    }
+                } else guard_close_since = 0;
+            } else guard_close_since = 0;
+        }
 
         // camera: moves at a steady rate while i/k/j/l are held, and with the left stick
         double dt = (now - last_frame) / 1000.0;
@@ -1233,15 +1271,30 @@ int main(int argc, char** argv) {
                     }
                     if (seek_req || (!auto_req && !robu_auto)) {
                         follow.max_height_cm = seek_req ? SEEK_MAX_HEIGHT_CM : 0;   // the doll on the floor or in a hand
-                        follow.general(video_found, now);   // the general model's teddy bears verify (VERIFY)
-                        follow.update(follow_found, frame_w, frame_h, floor_cal.f, now, pan, tilt,
-                                      CAMERA_TILT_DOWN_MAX);
+                        if (seek_req) {   // ROBU's heading (Find Mickey's encoders): its turns taken out of the doll's motion
+                            double h;
+                            { std::lock_guard<std::mutex> lock(av_mutex); h = seeker.heading(); }
+                            follow.body(now, h);
+                        }
+                        follow.general(video_found, now);   // the general model's teddy bears (VERIFY) and persons (CARRIER)
+                        double tilt_max = CAMERA_TILT_DOWN_MAX;
+                        if (seek_req) {   // driving after the doll: the head not so low that the sonar hears the floor
+                            std::lock_guard<std::mutex> lock(av_mutex);
+                            tilt_max = seeker.follow_tilt_max(tilt_max);
+                        }
+                        follow.update(follow_found, frame_w, frame_h, floor_cal.f, now, pan, tilt, tilt_max);
                         bool still = true;
                         if (seek_req) {
                             std::lock_guard<std::mutex> lock(av_mutex);
                             still = !seeker.on() || seeker.body_still();
                         }
                         if (still) follow.frame(frame, now);   // does the picture turn with the head? (servo power)
+                        static unsigned follow_stalls = 0;
+                        if (follow.stalls() != follow_stalls) {   // (it drops the doll and holds the head: in the ride's events)
+                            follow_stalls = follow.stalls();
+                            printf("Follow Mickey: the picture does not turn with the head (servo power?): holding the head\n");
+                            ride.event(now, "Follow Mickey: camera not turning (servo power?)");
+                        }
                         zoom = follow.zoom(now, frame_w, frame_h, floor_cal.f, zr);
                     }
                     if (seek_req) {
@@ -1259,6 +1312,8 @@ int main(int argc, char** argv) {
                         v.verified = follow.verified();
                         v.doubted = follow.doubted();
                         v.rejected = follow.rejected();
+                        v.track_ok = follow.track_pan(now, v.track_pan);
+                        v.carrier = follow.carrier(now, v.carrier_pan, v.carrier_dist);
                         std::lock_guard<std::mutex> lock(av_mutex);
                         seeker.view(v);
                         if (seeker.on() && seeker.owns_head()) {   // its aim: where the head is going
@@ -1448,6 +1503,15 @@ int main(int argc, char** argv) {
                     double nearest = -1;
                     for (const FloorColumn& c : floor_res.cols)
                         if (c.range > 0 && (nearest < 0 || c.range < nearest)) nearest = c.range;
+                    if (floor_cal.ok() && floor_res.valid && ahead) {   // for the remote control's guard
+                        double g = -1;
+                        for (const FloorColumn& c : floor_res.cols)
+                            if (c.range > 0 && c.verified >= 0 && std::fabs(c.range * tan(c.angle * M_PI / 180)) < GUARD_HALF_CM &&
+                                (g < 0 || c.range < g))
+                                g = c.range;
+                        floor_guard_cm = g;
+                        floor_guard_at = now;
+                    }
                     char ft[96];
                     if (!floor_res.valid)
                         snprintf(ft, sizeof(ft), "    floor: not seen yet (needs room ahead)");
@@ -1671,6 +1735,41 @@ int main(int argc, char** argv) {
                     for (int t = -1; t <= 1; t++) {
                         SDL_RenderDrawLine(ren, ex - 12, ey + t, ex + 12, ey + t);
                         SDL_RenderDrawLine(ren, ex + t, ey - 12, ex + t, ey + 12);
+                    }
+                }
+                {   // the person carrying Mickey (Follow Mickey's CARRIER: it follows them): an orange box
+                    cv::Rect cb;
+                    if (follow.carrier_box(now, cb)) {
+                        SDL_SetRenderDrawColor(ren, 255, 140, 0, 255);
+                        for (int t = 0; t < 3; t++) {
+                            SDL_Rect r = {(int)lround(cb.x * sx) + t, (int)lround(cb.y * sy) + t,
+                                          (int)lround(cb.width * sx) - 2 * t, (int)lround(cb.height * sy) - 2 * t};
+                            SDL_RenderDrawRect(ren, &r);
+                        }
+                    }
+                }
+                if (guard_level) {   // remote control: something close ahead: a frame round the video and a banner
+                    Uint8 gr = guard_level == 2 ? 240 : 250, gg = guard_level == 2 ? 50 : 200, gb = guard_level == 2 ? 40 : 40;
+                    SDL_SetRenderDrawColor(ren, gr, gg, gb, 255);
+                    int bh = vid_h - HUD_H;
+                    for (int t = 0; t < 5; t++) {
+                        SDL_Rect r = {t, t, vid_w - 2 * t, bh - 2 * t};
+                        SDL_RenderDrawRect(ren, &r);
+                    }
+                    char gt[64];
+                    snprintf(gt, sizeof(gt), "OBSTACLE  %.0f cm%s", guard_cm,
+                             guard_stop ? "  -  stopped" : guard_slow ? "  -  slowing" : "");
+                    cv::Scalar bg(gb, gg, gr);
+                    Canvas c;
+                    c.reset(1, 1, k, bg, false);
+                    int tw = (int)ceil(c.width(gt, 16, true)) + 20;
+                    c.reset(tw, 28, k, bg, false);
+                    c.text(gt, 10, 20, 16, guard_level == 2 ? cv::Scalar(255, 255, 255) : cv::Scalar(20, 20, 20), true);
+                    SDL_Texture* lt = to_texture(ren, nullptr, c.m);
+                    if (lt) {
+                        SDL_Rect r = {vid_w / 2 - tw / 2, bh - 28 - 10, tw, 28};
+                        SDL_RenderCopy(ren, lt, nullptr, &r);
+                        SDL_DestroyTexture(lt);
                     }
                 }
                 // floor boundary: green when calibrated (ROBU uses it), yellow while learning;

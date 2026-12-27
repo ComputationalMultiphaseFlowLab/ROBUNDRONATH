@@ -34,6 +34,7 @@
 // focal length (692 px at 640 wide) says.
 #ifndef FOLLOW_TARGET_H
 #define FOLLOW_TARGET_H
+#define FOLLOW_TARGET_BODY 1   // body(), carrier(), track_pan(): ROBU's turns taken out, the person carrying the doll
 
 #include "yolox_detector.h"
 #include <opencv2/imgproc.hpp>
@@ -162,6 +163,7 @@ struct FollowTarget {
     // taken as tilt 90 (the camera looks a little higher: this errs toward believing a box)
     double max_height_cm = 0;
     static constexpr double CAMERA_HEIGHT_CM = 3.6;
+    static constexpr double CAMERA_PITCH_DEG = 11.5;   // above level at tilt 90 (floor_cam.txt, learnt)
     // with max_height_cm set (Find Mickey), a far box must also look like the doll: this sure, and
     // taller than wide (a rock on a shelf, magnified, was square at 0.53; a round Mickey plush on a
     // shelf, ride 20261226_151115, 0.93 x). The doll's own boxes are 1.3-1.5 x as tall as wide out to
@@ -191,11 +193,33 @@ struct FollowTarget {
     static constexpr double VERIFY_NEAR_SHARE = 80.0 / 480;   // a box this share of the frame's height: near
     static constexpr double VERIFY_IOU = 0.3;
     static constexpr unsigned VERIFY_WINDOW_MS = 150;        // the general model's boxes this recent count
-    static constexpr int VERIFY_DOUBT_N = 20;
-    // a track starting again (the doll lost a moment) keeps its verification if it starts within this
-    // long and this far (degrees) from where the last verified box was
-    static constexpr unsigned VERIFY_KEEP_MS = 3000;
-    static constexpr double VERIFY_KEEP_DEG = 15;
+    // doubted: VERIFY_DOUBT_N boxes this tall (and uncut), none verified. Ride 20261227_135715: all 5 tracks set
+    // aside in the last search were the real doll, at 95-105 px in a dark doorway and in a hand (the general
+    // model agrees over 80-120 px boxes only 10-69% of the time even in good light; 120 px up, 69-87%)
+    static constexpr double VERIFY_DOUBT_SHARE = 120.0 / 480;
+    static constexpr int VERIFY_DOUBT_N = 30;
+    // a track starting again (the doll lost a moment, or carried) keeps its verification if it starts within
+    // this long and this far (degrees, in the room: ROBU's turns taken out) from where the last verified box was
+    static constexpr unsigned VERIFY_KEEP_MS = 10000;
+    static constexpr double VERIFY_KEEP_DEG = 25;
+    // CARRIER: the doll picked up (it leaves the view or the detector's sight with a person's box over or next to
+    // it: ride 20261227_135715 at 2298 s, a person at 0.8-0.9 all along while the doll went up and away in a hand):
+    // the head follows that person (their box nearest where they should be, CARRIER_GATE_PX) until the doll shows
+    // again, or the person is unseen CARRIER_LOST_MS. Distance from the box's width (CARRIER_W_CM: legs and body)
+    static constexpr int PERSON_CLASS = 0;
+    static constexpr float PERSON_MIN_SCORE = 0.3f;   // (close up, a hand or legs only: 0.34-0.41, ride 20261227_160612)
+    static constexpr unsigned CARRIER_NEAR_MS = 700;   // the doll's last box with a person this recently: picked up
+    static constexpr unsigned CARRIER_GONE_MS = 150;   // ... and the doll unseen this long (a missed frame or two: no)
+    static constexpr double CARRIER_GATE_PX = 160, CARRIER_W_CM = 45;
+    static constexpr unsigned CARRIER_LOST_MS = 2500;
+    // The head is 3.6 cm over the floor: a standing person never fits the frame. What matters is the doll in their
+    // hands (CARRIER_HANDS_CM up) and set down at their feet (CARRIER_FEET_CM, its middle): both in view (far
+    // enough), the head aims between them; closer (about 1 m), it looks them up and down, dwelling CARRIER_DWELL_MS
+    // at the hands, the middle and the feet so the frames are sharp. Not finding the doll on them is no reason to
+    // stop: they may hold it facing away. Only the doll seen again, or the person lost, ends CARRIER
+    static constexpr double CARRIER_HANDS_CM = 80, CARRIER_FEET_CM = 12, CARRIER_VIEW_DEG = 30;   // of the 38 deg view
+    static constexpr double CARRIER_TILT_UP = 55;   // the highest look (degrees: tilt 90 level)
+    static constexpr unsigned CARRIER_DWELL_MS = 450;
 
     void toggle(unsigned now) {
         on = !on;
@@ -210,6 +234,8 @@ struct FollowTarget {
         verified_ = rejected_ = false;
         verified_at_ = 0;
         near_n_ = 0;
+        persons_.clear();
+        carrier_ = false;
         moved_at_ = now - STEP_SETTLE_MS;   // free to move at once
         manual_at_ = now - MANUAL_PAUSE_MS; // and to search at once
     }
@@ -231,9 +257,40 @@ struct FollowTarget {
     // teddy bears are kept a little while. When the follower's own boxes are the general model's (no
     // Mickey model), every box is its own verification
     void general(const std::vector<Detection>& found, unsigned now) {
-        for (const Detection& d : found)
+        for (const Detection& d : found) {
             if (d.coco == COCO_CLASS) general_.push_back({now, d.box});
+            if (d.coco == PERSON_CLASS && d.score >= PERSON_MIN_SCORE) persons_.push_back({now, d.box});
+        }
         while (!general_.empty() && now - general_.front().first > VERIFY_WINDOW_MS) general_.pop_front();
+        while (!persons_.empty() && now - persons_.front().first > CARRIER_NEAR_MS) persons_.pop_front();
+    }
+    // ROBU's heading (degrees, left +; Find Mickey's encoders) as it changes: the doll is tracked in the room, so a
+    // turn of ROBU's is not taken for the doll moving, and the head stays on it while ROBU turns. Not given: as before
+    // (ROBU taken as still). A jump (Find Mickey restarted) is taken out
+    void body(unsigned now, double heading) {
+        if (!body_.empty() && std::fabs(heading + body_off_ - body_.back().second) > 45) body_off_ = body_.back().second - heading;
+        body_.push_back({now, heading + body_off_});
+        while (body_.size() > 2 && now - body_.front().first > BUFFER_MS) body_.pop_front();
+    }
+    // a person carrying the doll is being followed (CARRIER): their direction now (servo pan, ahead 90) and distance
+    bool carrier(unsigned now, double& pan, double& dist) const {
+        if (!on || !carrier_ || now - carrier_seen_ > CARRIER_LOST_MS) return false;
+        pan = cp_.x - bw(now);
+        dist = cd_.x;
+        return true;
+    }
+    // the person carrying the doll, as last seen (the frame's pixels; for the video: an orange box)
+    bool carrier_box(unsigned now, cv::Rect& box) const {
+        if (!on || !carrier_ || !carrier_box_t_ || now - carrier_box_t_ > 300) return false;
+        box = carrier_box_;
+        return true;
+    }
+    // the doll's direction now (servo pan, ahead 90; predicted, ROBU's turns taken out), while it is tracked
+    bool track_pan(unsigned now, double& pan) const {
+        if (!on || !alive_ || now - seen_at_ > LOST_MS) return false;
+        double dt = later(now - VIDEO_DELAY_MS, t_) ? (now - VIDEO_DELAY_MS - t_) / 1000.0 : 0;
+        pan = fp_.x + std::max(-MAX_LEAD_DEG, std::min(MAX_LEAD_DEG, fp_.v * dt)) - bw(now);
+        return true;
     }
     // Find Mickey: the track is the doll by the general model too (VERIFY); it is doubted (seen near,
     // never verified); set it aside (its boxes no longer sure, until it is lost or verified)
@@ -274,7 +331,7 @@ struct FollowTarget {
         const Detection* best = nullptr;
         double best_key = 0, xp = 0, yp = 0, gate = 0;
         if (fresh) {
-            xp = frame_w / 2.0 + f * std::tan((hp - fp_.x) * M_PI / 180);
+            xp = frame_w / 2.0 + f * std::tan((hp - (fp_.x - bw(tc))) * M_PI / 180);
             yp = frame_h / 2.0 + f * std::tan((ft_.x - ht) * M_PI / 180);
             gate = GATE_PX + 3 * std::sqrt(std::max(fp_.P[0][0], ft_.P[0][0])) * f * M_PI / 180;
         }
@@ -288,7 +345,9 @@ struct FollowTarget {
             if (max_height_cm > 0) {
                 double up = 90 - (ht + std::atan((cy - frame_h / 2.0) / f) * 180 / M_PI);   // degrees above level
                 double dd = size_distance(d.box, frame_w, frame_h, f);
-                if (dd > 0 && up > 0 && CAMERA_HEIGHT_CM + dd * std::tan(std::min(up, 80.0) * M_PI / 180) > max_height_cm) continue;
+                if (dd > 0 && up > 0 && CAMERA_HEIGHT_CM + dd * std::tan(std::min(up, 80.0) * M_PI / 180) > max_height_cm &&
+                    !carried(d.box, now) && !near_verified(hp - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI + bw(tc), now))
+                    continue;   // (the doll in a person's hands is above the floor: ride 20261227_160612, held up high, dropped)
                 bool shaped = d.box.height >= STRICT_MIN_ASPECT * d.box.width;
                 if (dd > STRICT_FAR_CM && !cut && (d.score < STRICT_MIN_SCORE || !shaped)) {
                     if (shaped && d.score >= HINT_MIN_SCORE) {   // perhaps the doll, far: a hint
@@ -331,18 +390,21 @@ struct FollowTarget {
                 rt += sq((ht1 - ht0) / 0.04 * DELAY_SD_S);
             }
             bool ver = verify(best->box, now);
+            double apw = ap + bw(tc);   // in the room (ROBU's turns taken out)
             if (!fresh || jumped) {   // (again) from here: verified still if near where the last verified box was
                 verified_ = verified_at_ && now - verified_at_ < VERIFY_KEEP_MS &&
-                            std::fabs(ap - verified_pan_) < VERIFY_KEEP_DEG && std::fabs(at - verified_tilt_) < VERIFY_KEEP_DEG;
+                            std::fabs(apw - verified_pan_) < VERIFY_KEEP_DEG && std::fabs(at - verified_tilt_) < 2 * VERIFY_KEEP_DEG;
                 rejected_ = false;
                 near_n_ = 0;
-                fp_.reset(ap, ra, 400);
+                carrier_ = false;   // the doll again
+                fp_.reset(apw, ra, 400);
                 ft_.reset(at, rt, 400);
                 fd_.reset(dist > 0 ? dist : 80, dist > 0 ? sq(DIST_SD_SHARE * dist) : sq(40), 400);
                 t_ = tc;
                 alive_ = true;
             } else {
-                fp_.update(ap, rp, MANEUVER_SD, MANEUVER_BOOST);
+                fp_.update(apw, rp, MANEUVER_SD, MANEUVER_BOOST);
+                carrier_ = false;
                 ft_.update(at, rt, MANEUVER_SD, MANEUVER_BOOST);
                 if (dist > 0) fd_.update(dist, sq(DIST_SD_SHARE * dist));
             }
@@ -354,16 +416,37 @@ struct FollowTarget {
                 verified_ = true;
                 rejected_ = false;   // it was the doll after all
                 verified_at_ = now ? now : 1;
-                verified_pan_ = ap;
+                verified_pan_ = apw;
                 verified_tilt_ = at;
-            } else if (near && !bcut && !verified_) {
+            } else if (bb.height >= VERIFY_DOUBT_SHARE * frame_h && !bcut && !verified_) {
                 near_n_++;
             }
+            last_doll_box_ = bb;
+            last_doll_t_ = now;
             bool sure = max_height_cm <= 0 ||
                         ((best->score >= STRICT_MIN_SCORE || cut_both(bb, frame_w, frame_h) || (bcut && ver)) &&
                          (!near || verified_) && !rejected_);
             sightings_.push_back({tc, ap, at, dist, best->box, best->score, sure});
             while (!sightings_.empty() && tc - sightings_.front().t > BUFFER_MS) sightings_.pop_front();
+        } else if (carrier_update(now, frame_w, frame_h, f, hp, ht, tc)) {   // picked up: after the person
+            searching_ = false;
+            double aim = cp_.x + std::max(-MAX_LEAD_DEG, std::min(MAX_LEAD_DEG, cp_.v * ((now + AIM_AHEAD_MS - t_c_) / 1000.0))) - bw(now);
+            // the tilts (90 level, larger down) that put the hands and the feet in the middle of the view
+            auto tilt_for = [&](double h_cm) {
+                return 90 - (std::atan((h_cm - CAMERA_HEIGHT_CM) / std::max(30.0, cd_.x)) * 180 / M_PI - CAMERA_PITCH_DEG);
+            };
+            double th = std::max(CARRIER_TILT_UP, tilt_for(CARRIER_HANDS_CM)), tf = tilt_for(CARRIER_FEET_CM);
+            double want_t = (th + tf) / 2;
+            carrier_close_ = tf - th > CARRIER_VIEW_DEG;
+            if (carrier_close_) {   // close: hands, middle, feet, middle
+                static const double at[4] = {0, 0.5, 1, 0.5};
+                want_t = th + (tf - th) * at[((now - carrier_t0_) / CARRIER_DWELL_MS) % 4];
+            }
+            double ep = aim - pan, et = std::min(tilt_max, want_t) - tilt;
+            if (std::fabs(ep) < DEADBAND_DEG) ep = 0;
+            if (std::fabs(et) < DEADBAND_DEG) et = 0;
+            if (ep == 0 && et == 0) return false;
+            return move(pan + clamp_step(GAIN * ep), tilt + clamp_step(GAIN * et), now, pan, tilt, tilt_max);
         } else if (!alive_ || now - seen_at_ > COAST_MS) {
             return search(now, pan, tilt, tilt_max);   // no doll: look for it
         }
@@ -372,12 +455,14 @@ struct FollowTarget {
         // aim where the filters say the doll will be when the head gets there (seen or not)
         double ahead = (now + AIM_AHEAD_MS - t_) / 1000.0;
         auto lead = [&](double v) { return std::max(-MAX_LEAD_DEG, std::min(MAX_LEAD_DEG, v * ahead)); };
-        double aim_p = fp_.x + lead(fp_.v), aim_t = ft_.x + lead(ft_.v);
+        double aim_p = fp_.x + lead(fp_.v), aim_t = ft_.x + lead(ft_.v);   // (in the room)
         if (!best && !sightings_.empty()) {   // unseen: not too far along the predicted path
             const Sighting& last = sightings_.back();
-            aim_p = std::max(last.pan - COAST_MAX_DEG, std::min(last.pan + COAST_MAX_DEG, aim_p));
+            double lp = last.pan + bw(last.t);
+            aim_p = std::max(lp - COAST_MAX_DEG, std::min(lp + COAST_MAX_DEG, aim_p));
             aim_t = std::max(last.tilt - COAST_MAX_DEG, std::min(last.tilt + COAST_MAX_DEG, aim_t));
         }
+        aim_p -= bw(now);   // as the head sees it now
         double ep = aim_p - pan, et = aim_t - tilt;
         double band = DEADBAND_DEG;
         if (fd_.x > 5) band = std::max(band, DEADBAND_SHARE * 2 * std::atan(DOLL_W_CM / 2 / fd_.x) * 180 / M_PI);
@@ -436,7 +521,7 @@ struct FollowTarget {
             double w = fd_.x > 5 ? f * DOLL_W_CM / fd_.x : 0;
             if (w <= 0 || w >= ZOOM_BELOW_PX) return false;   // near enough: the whole frame does
             double dt = later(tc, t_) ? (tc - t_) / 1000.0 : 0;
-            double cx = frame_w / 2.0 + f * std::tan((hp - fp_.x - fp_.v * dt) * M_PI / 180);
+            double cx = frame_w / 2.0 + f * std::tan((hp - (fp_.x - bw(tc)) - fp_.v * dt) * M_PI / 180);
             double cy = frame_h / 2.0 + f * std::tan((ft_.x + ft_.v * dt - ht) * M_PI / 180);
             zw = (int)std::max(ZOOM_MIN_SHARE * frame_w, std::min(ZOOM_MAX_SHARE * frame_w, ZOOM_SPAN * w));
             zh = zw * frame_h / frame_w;
@@ -468,7 +553,7 @@ struct FollowTarget {
                                frame_h / 2.0 + f * std::tan((t - ht) * M_PI / 180));
         };
         for (const Sighting& s : sightings_) path.push_back(px(s.pan, s.tilt));
-        expected = px(fp_.x + fp_.v * dt, ft_.x + ft_.v * dt);
+        expected = px(fp_.x - bw(tc) + fp_.v * dt, ft_.x + ft_.v * dt);
         return true;
     }
 
@@ -490,8 +575,13 @@ struct FollowTarget {
             snprintf(s, sizeof(s), "follow Mickey: searching (%zu of %zu)", search_i_, search_.size());
             return s;
         }
-        if (!alive_ || now - seen_at_ > LOST_MS) return "follow Mickey: looking for the doll";
         char s[96];
+        if (carrier_ && (!alive_ || now - seen_at_ > COAST_MS) && now - carrier_seen_ < CARRIER_LOST_MS) {
+            snprintf(s, sizeof(s), "follow Mickey: following the person carrying it, %.0f cm%s", cd_.x,
+                     carrier_close_ ? " (looking them up and down)" : "");
+            return s;
+        }
+        if (!alive_ || now - seen_at_ > LOST_MS) return "follow Mickey: looking for the doll";
         double speed = std::hypot(fp_.v, ft_.v);
         snprintf(s, sizeof(s), "follow Mickey: %s, %.0f cm, %.0f deg/s",
                  now - seen_at_ > 2 * VIDEO_FRAME_MS ? "expecting" : "following", fd_.x, speed);
@@ -509,7 +599,7 @@ struct FollowTarget {
         for (auto it = sightings_.rbegin(); it != sightings_.rend() && now - VIDEO_DELAY_MS - it->t < ms; ++it) n += it->sure;
         return n;
     }
-    double doll_pan() const { return fp_.x; }
+    double doll_pan() const { return fp_.x - bw(body_.empty() ? 0 : body_.back().first); }
     double doll_tilt() const { return ft_.x; }
     // the last box: the larger of its width and height shares of the frame; cut: the frame cuts
     // it on both opposite sides (top and bottom, or left and right): the doll overfills the view
@@ -569,6 +659,101 @@ private:
     }
     struct HeadAt { unsigned t; double pan, tilt; };
     std::deque<HeadAt> hist_;              // ROBU's reported head angles, the last BUFFER_MS
+    std::deque<std::pair<unsigned, double>> body_;   // ROBU's heading (body()), the last BUFFER_MS
+    double body_off_ = 0;
+    // ROBU's heading at t (0 if never given): the doll's direction in the room = its pan + this
+    double bw(unsigned t) const {
+        if (body_.empty()) return 0;
+        if (!later(t, body_.front().first)) return body_.front().second;
+        for (size_t i = body_.size() - 1; i > 0; i--) {
+            const auto &a = body_[i - 1], &b = body_[i];
+            if (!later(a.first, t)) {
+                if (!later(t, b.first) && b.first != a.first)
+                    return a.second + (b.second - a.second) * (double)(t - a.first) / (double)(b.first - a.first);
+                return b.second;
+            }
+        }
+        return body_.back().second;
+    }
+    // CARRIER
+    std::deque<std::pair<unsigned, cv::Rect>> persons_;   // the general model's persons, the last CARRIER_NEAR_MS
+    cv::Rect last_doll_box_;
+    unsigned last_doll_t_ = 0;
+    bool carrier_ = false;
+    Kalman1D cp_, cd_;                     // the carrier's direction (in the room) and distance
+    unsigned t_c_ = 0, carrier_seen_ = 0, carrier_t0_ = 0, carrier_box_t_ = 0;
+    cv::Rect carrier_box_;                 // the carrier's last box (the frame's pixels)
+    bool carrier_close_ = false;   // looking them up and down
+    // a direction (in the room) near where the doll was verified lately: the doll still, whatever its height
+    bool near_verified(double world_pan, unsigned now) const {
+        return verified_at_ && now - verified_at_ < VERIFY_KEEP_MS && std::fabs(world_pan - verified_pan_) < VERIFY_KEEP_DEG;
+    }
+    // a box that may be the doll carried: a carrier followed, or inside a person's box just now
+    bool carried(const cv::Rect& b, unsigned now) const {
+        if (carrier_ && now - carrier_seen_ < CARRIER_LOST_MS) return true;
+        for (const auto& q : persons_)
+            if (now - q.first < 200 && (q.second & b).area() > 0.5 * b.area()) return true;
+        return false;
+    }
+    // the doll unseen: picked up by a person beside it (start), or that person followed on; true while following
+    bool carrier_update(unsigned now, int frame_w, int frame_h, double f, double hp, double ht, unsigned tc) {
+        if (max_height_cm <= 0) return false;   // Find Mickey only
+        auto person_near = [&](const cv::Rect& p, const cv::Rect& d) {   // over or next to the doll's box
+            cv::Rect g(d.x - d.width / 2, d.y - d.height / 2, d.width * 2, d.height * 2);
+            return (p & g).area() > 0;
+        };
+        // this frame's persons (general() was given this frame's boxes just now)
+        std::vector<cv::Rect> now_p;
+        for (const auto& q : persons_) if (q.first == persons_.back().first && now - q.first < 100) now_p.push_back(q.second);
+        if (!carrier_) {
+            if (!alive_ || !(verified_ || (verified_at_ && now - verified_at_ < VERIFY_KEEP_MS)) || now - seen_at_ < CARRIER_GONE_MS || now - seen_at_ > CARRIER_NEAR_MS) return false;
+            const cv::Rect* by = nullptr;
+            for (const auto& q : persons_)
+                if (now - q.first < CARRIER_NEAR_MS && person_near(q.second, last_doll_box_)) by = &q.second;
+            if (!by) return false;
+            carrier_ = true;
+            carrier_t0_ = now;
+            carrier_close_ = false;
+            double cx = by->x + by->width / 2.0;
+            cp_.reset(hp - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI + bw(tc), sq(3), 400);
+            cd_.reset(std::max(40.0, f * CARRIER_W_CM / std::max(1, by->width)), sq(40), 400);
+            t_c_ = tc;
+            carrier_seen_ = now;
+        }
+        if (later(tc, t_c_)) {
+            double dt = (tc - t_c_) / 1000.0;
+            cp_.predict(dt, sq(60));
+            cd_.predict(dt, sq(100));
+            t_c_ = tc;
+        }
+        double xp = frame_w / 2.0 + f * std::tan((hp - (cp_.x - bw(tc))) * M_PI / 180);
+        const cv::Rect* best = nullptr;
+        double bm = CARRIER_GATE_PX;
+        for (const cv::Rect& r : now_p) {
+            double m = std::fabs(r.x + r.width / 2.0 - xp);
+            if (m < bm) { bm = m; best = &r; }
+        }
+        if (best) {
+            // their middle: a box cut by the frame's side, from the side in view and their width at that distance
+            double cx = best->x + best->width / 2.0, hw = f * CARRIER_W_CM / 2 / std::max(30.0, cd_.x);
+            bool cl = best->x <= 2, cr = best->x + best->width >= frame_w - 2;
+            if (cl && !cr && 2 * hw > best->width) cx = best->x + best->width - hw;
+            else if (cr && !cl && 2 * hw > best->width) cx = best->x + hw;
+            cp_.update(hp - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI + bw(tc), sq(3));
+            bool cut = best->x <= 2 || best->x + best->width >= frame_w - 2;
+            carrier_box_ = *best;
+            carrier_box_t_ = now;
+            if (!cut) cd_.update(std::max(30.0, f * CARRIER_W_CM / std::max(1, best->width)), sq(0.25 * cd_.x));
+            else cd_.update(std::min(cd_.x, 60.0), sq(30));
+            carrier_seen_ = now;
+            // they have the doll: seen again on them (or set down by them) it is the verified doll still
+            verified_at_ = now;
+            verified_pan_ = cp_.x;
+            verified_tilt_ = 88;
+        }
+        if (now - carrier_seen_ > CARRIER_LOST_MS) { carrier_ = false; return false; }
+        return true;
+    }
     std::deque<Sighting> sightings_;
     unsigned hint_t_ = 0;                  // the last hint (last_hint)
     double hint_pan_ = 90, hint_dist_ = -1;
@@ -685,7 +870,7 @@ private:
         if (!searching_ || search_i_ >= search_.size()) {   // (again) from here
             if (searching_) search_passes_++;
             double sp = pan, st = tilt;
-            if (!searching_ && alive_) { sp = fp_.x; st = ft_.x; }   // where the doll was going
+            if (!searching_ && alive_) { sp = fp_.x - bw(now); st = ft_.x; }   // where the doll was going
             plan_search(sp, st, tilt_max);
             searching_ = true;
             search_moved_at_ = now - SEARCH_DWELL_MS;

@@ -146,9 +146,15 @@ static const int WHEEL_TAIL_MS   = 1000; // ... and this long after a stop (coas
 static const int WHEEL_BATCH     = 10;   // samples per packet (a packet stays under 512 bytes)
 static const int SYSTEM_MS     = 1000;
 static const int STALL_MS      = 800;    // a wheel powered this long without an encoder edge: stalled   // ROBU's Pi: CPU, RAM, temperature, power, Wi-Fi
-static const double PWM_MIN    = 300;    // below this the motors do not turn: ramps start and end here
+static const double PWM_MIN    = 270;    // the lowest power used (the range 270-500): ramps start and end here
 static const double RAMP_UP    = 3000;   // PWM units per second (300 -> 1024 in about 0.25 s)
 static const double RAMP_DOWN  = 8000;   // PWM units per second
+// the remote's brain (Find Mickey, obstacle avoidance) driving ahead or back: a gentle start, from the lowest power
+// up to the set speed (270 -> 470 in ~0.65 s), the straight lock (the learned wheel ratios) holding all the way;
+// its spins a little gentler too. Stopping stays quick
+static const double BRAIN_PWM_START = PWM_MIN;
+static const double BRAIN_RAMP_UP   = 300;    // PWM units per second, driving ahead or back
+static const double BRAIN_SPIN_RAMP_UP = 1000;   // spinning
 static const int MAX_BALANCE   = WHEEL_BALANCE_MAX;      // the remote's balance: steps of 5 PWM
 static const int BRAIN_MAX_BALANCE = WHEEL_BALANCE_PCT_MAX;   // obstacle avoidance's: steps of 5%
 static const double CAMERA_SMOOTH_S = 0.08;   // camera glides toward the remote's angles with this time
@@ -812,13 +818,15 @@ int main(int argc, char** argv)
 					cout << "STOP" << endl;
 				} else {
 					pi.move_bot(target_dir);          // prints the direction
-					cur_pwm = want_pwm < PWM_MIN ? want_pwm : PWM_MIN;
+					double start = brain_on ? BRAIN_PWM_START : PWM_MIN;
+					cur_pwm = want_pwm < start ? want_pwm : start;
 				}
 				cur_dir = target_dir;
 			}
 		} else if (cur_dir != 0) {
 			if (cur_pwm < want_pwm) {
-				cur_pwm += RAMP_UP * dt;
+				bool straight = cur_dir == 1 || cur_dir == 4;
+				cur_pwm += (brain_on ? (straight ? BRAIN_RAMP_UP : BRAIN_SPIN_RAMP_UP) : RAMP_UP) * dt;
 				if (cur_pwm > want_pwm) cur_pwm = want_pwm;
 			} else if (cur_pwm > want_pwm) {
 				cur_pwm -= RAMP_DOWN * dt;
