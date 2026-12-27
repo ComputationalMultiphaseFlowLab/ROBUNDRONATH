@@ -67,6 +67,8 @@ static const double   MAP_FLOOR_OPEN_CM = 150;  // a strip with nothing on it: f
 static bool           MAP_GOAL_GAIN  = true;    // (seek_sim, door scenarios: found 120/240 runs, nearest-first 105)
 static const double   MAP_GAIN_CM    = 160;
 static const double   MAP_GAIN_COST0_CM = 100;
+static double         MAP_TURN_CM_DEG = 0;      // a goal's way costs this much more per degree ROBU must first turn to it
+static double         MAP_LEG_SHORT_CM = 0;     // a roomy leg shorter than this: the longest clear one instead
 
 struct ExploreMap {
     int8_t occ[MAP_N * MAP_N];
@@ -289,7 +291,8 @@ struct ExploreMap {
         std::vector<int> path;      // cells, from ROBU to the goal
     };
     // the nearest floor not seen lately (goal_x < -1e8), or the cell at goal_x, goal_y, and the way
-    Plan plan(double x, double y, unsigned now, double goal_x = -1e9, double goal_y = 0) const {
+    // heading_deg: ROBU's (turning costs: MAP_TURN_CM_DEG); -1e9: any way as good
+    Plan plan(double x, double y, unsigned now, double goal_x = -1e9, double goal_y = 0, double heading_deg = -1e9) const {
         Plan p;
         int si, sj, ti = -1, tj = -1;
         if (!cell(x, y, si, sj)) return p;
@@ -301,6 +304,8 @@ struct ExploreMap {
         dist.assign(MAP_N * MAP_N, 1e9f);
         from.assign(MAP_N * MAP_N, -1);
         unk.assign(MAP_N * MAP_N, 0);
+        static thread_local std::vector<int> via;       // the way's first cell about 60 cm off (the turn it starts with)
+        via.assign(MAP_N * MAP_N, -1);
         typedef std::pair<float, int> Q;
         std::priority_queue<Q, std::vector<Q>, std::greater<Q>> q;
         dist[at(si, sj)] = 0;
@@ -319,7 +324,12 @@ struct ExploreMap {
                          : (here_cm >= MAP_CELL_CM * 1.5 && !is_seen(i, j, now) && !was_tried(i, j, now) &&
                             unseen_around(i, j, now) >= MAP_GOAL_MIN_UNSEEN)) {
                 if (to_place || !MAP_GOAL_GAIN) { goal = c; break; }
-                double u = gain(i, j, now) / (here_cm + MAP_GAIN_COST0_CM);
+                double turn = 0;
+                if (MAP_TURN_CM_DEG > 0 && heading_deg > -1e8 && via[c] >= 0) {
+                    turn = atan2(cy(via[c] / MAP_N) - y, cx(via[c] % MAP_N) - x) * 180 / M_PI - heading_deg;
+                    turn = fabs(remainder(turn, 360.0));
+                }
+                double u = gain(i, j, now) / (here_cm + MAP_GAIN_COST0_CM + MAP_TURN_CM_DEG * turn);
                 if (u > best_u) { best_u = u; goal = c; }
             }
             for (int dj = -1; dj <= 1; dj++)
@@ -333,7 +343,7 @@ struct ExploreMap {
                     if (u > MAP_UNKNOWN_STEPS && !to_place) continue;
                     float w = (di && dj ? 1.414f : 1.f) * (known ? 1.f : (float)MAP_UNKNOWN_COST) +
                               (near(ni, nj) ? 2.f : 0.f);   // keep off walls where there is room
-                    if (dist[c] + w < dist[n]) { dist[n] = dist[c] + w; from[n] = c; unk[n] = (uint8_t)std::min(u, 255); q.push({dist[n], n}); }
+                    if (dist[c] + w < dist[n]) { dist[n] = dist[c] + w; from[n] = c; via[n] = here_cm < 60 ? n : via[c]; unk[n] = (uint8_t)std::min(u, 255); q.push({dist[n], n}); }
                 }
         }
         if (goal < 0) return p;
@@ -349,7 +359,7 @@ struct ExploreMap {
         p.wx = cx(p.path.size() > 1 ? p.path[1] % MAP_N : si);
         p.wy = cy(p.path.size() > 1 ? p.path[1] / MAP_N : sj);
         bool roomy_found = false;
-        for (int pass = 0; pass < 2 && !roomy_found; pass++) {
+        for (int pass = 0; pass < 2 && (!roomy_found || hypot(p.wx - x, p.wy - y) < MAP_LEG_SHORT_CM); pass++) {
             bool roomy = pass == 0;
             for (size_t k = 1; k < p.path.size(); k++) {
                 int pi2 = p.path[k] % MAP_N, pj2 = p.path[k] / MAP_N;
@@ -385,6 +395,20 @@ struct ExploreMap {
             }
         }
         return n;
+    }
+    // what a look from x, y toward world_deg would show not seen yet: cells within range_cm, up to a wall (as view())
+    int view_gain(double x, double y, double world_deg, double half_deg, double range_cm, unsigned now) const {
+        std::vector<int> cells;
+        for (double d = -half_deg; d <= half_deg + 0.01; d += 3) {
+            double a = (world_deg + d) * M_PI / 180, c = cos(a), s = sin(a);
+            for (double r = 0; r <= range_cm; r += MAP_CELL_CM / 2) {
+                int i, j;
+                if (!cell(x + r * c, y + r * s, i, j) || blocked(i, j)) break;
+                if (!is_seen(i, j, now)) cells.push_back(at(i, j));
+            }
+        }
+        std::sort(cells.begin(), cells.end());
+        return (int)(std::unique(cells.begin(), cells.end()) - cells.begin());
     }
     int unseen_around(int i, int j, unsigned now) const {
         int n = 0;

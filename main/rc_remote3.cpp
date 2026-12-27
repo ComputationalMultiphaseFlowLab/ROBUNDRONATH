@@ -33,6 +33,8 @@
 //   v                  overlays on the video, in turn: detected objects / floor edges (the
 //                      obstacle avoidance view: floor boundary, distances, horizon) / both / none
 //                      (object detection pauses while its boxes are hidden)
+//   b                  Find Mickey's floor map on the video: shown / hidden (on at start; ROBU keeps
+//                      mapping while it is hidden)
 //   r                  ride recording on / off, for development test runs only (off at start, and
 //                      nothing is recorded in everyday use): commands, telemetry, floor camera
 //                      results and camera frames in ~/ROBU_runs/rides/<date_time>/ on this computer
@@ -74,7 +76,8 @@
 //                      encoders driving straight ahead or back, wheel_lock.h), as g. On at start; the
 //                      voice control switches it on again
 //   Y / B              yes / no to the start questions; in the window Y turns the camera
-//                      on / off and B changes the overlays, as v
+//                      on / off and B shows / hides Find Mickey's floor map, as b;
+//                      B, double press: the next overlay, as v
 //   Back               stop ROBU and quit RCBot3, as Esc
 //   Start              restart ROBU (its programs closed, its Pi rebooted, RCBot3 started again
 //                      and the remote reconnected), as F1
@@ -405,13 +408,13 @@ int main(int argc, char** argv) {
     printf("Sending to ROBU at %s:%s (UDP). Click the ROBU remote window, then:\n", host, port);
     printf("  hold w a s d to drive (release to stop)\n");
     printf("  up/down speed +/-25, 1-6 speed gears, left/right wheel balance, q reset balance\n");
-    printf("  hold i k j l to move the camera, space centre,\n  c camera on/off, v overlays (objects / floor edges / both / none), f floor camera on/off\n");
+    printf("  hold i k j l to move the camera, space centre,\n  c camera on/off, v overlays (objects / floor edges / both / none), b Find Mickey's floor map shown/hidden,\n  f floor camera on/off\n");
     printf("  r ride recording on/off (saved on this computer, in %s)\n", rides_dir().c_str());
     printf("  t voice control on/off (this Mac's microphone): \"forward\", \"find Mickey\", \"stop\"\n");
     printf("  x panel (essentials, + system info, hidden), h help (or click Help), o obstacle avoidance on/off, n Find Mickey on/off\n");
     printf("Gamepad (works with the window in the background too):\n");
     printf("  right stick drive (push further = faster, up to the set speed),\n  left stick camera (click: centre, double press: voice control)\n");
-    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance (double press: straight lock), X panel (essentials, + system info, hidden),\n  Y camera on/off, B overlays, Back = Esc,\n  LB Follow Mickey on/off, LT (key n) Find Mickey on/off (ROBU drives to the doll),\n  RB floor camera on/off, RT (key o) obstacle avoidance on/off\n");
+    printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance (double press: straight lock), X panel (essentials, + system info, hidden),\n  Y camera on/off, B Find Mickey's floor map shown/hidden (double press: overlays), Back = Esc,\n  LB Follow Mickey on/off, LT (key n) Find Mickey on/off (ROBU drives to the doll),\n  RB floor camera on/off, RT (key o) obstacle avoidance on/off\n");
     printf("F1 or gamepad Start: restart ROBU (its programs closed, reboot, then reconnect)\n");
     printf("F1 or Start twice, or F2 twice: close ROBU's programs, shut ROBU down, close the remote\n");
     printf("Gamepad A: help\n");
@@ -459,6 +462,7 @@ int main(int argc, char** argv) {
     unsigned seek_reject_seen = 0;              // ... and its last "set it aside"
     bool wheel_lock = true, sent_lock = false;   // straight lock asked for: on at start (right stick double press, g)
     Uint32 lstick_last = 0;                     // the last left stick click (double press)
+    Uint32 b_last = 0;                          // the last B press (double press)
     Uint32 rstick_last = 0;                     // the last right stick click (double press)
     int robu_lock = 0;                          // RCBot3's lock: 0 off, 1 on, 2 holding a straight drive
     double robu_lock_edges = 0;                 // how far off it is (edges, + right wheel behind)
@@ -812,7 +816,7 @@ int main(int argc, char** argv) {
         fflush(stdout);
     };
 
-    // overlays on the video, chosen with B (keyboard v) in both modes: detected objects, the
+    // overlays on the video, chosen with a double press of B (keyboard v) in both modes: detected objects, the
     // avoidance view (floor boundary, its distances, horizon), both, or neither. Object
     // detection pauses only while its boxes are hidden and the floor camera is off (with the
     // floor camera on it keeps finding objects: their feet place obstacles). The floor camera
@@ -820,16 +824,33 @@ int main(int argc, char** argv) {
     static const char* OVERLAY_NAME[4] = {"objects", "floor edges", "objects + floor edges", "none"};
     int overlay = 2;                    // 0 objects, 1 avoidance view, 2 both, 3 none
     // Find Mickey's floor map (explore_map.h): drawn twice a second while it is on, shown in the
-    // video's top right corner, and saved in the ride recording's maps/ every 5 s
+    // video's top right corner (B, key b or the iPad's button hides it: ROBU maps on), and saved in the
+    // ride recording's maps/ every 5 s
+    bool map_on = true;
     cv::Mat map_img, map_bgra;
     SDL_Texture* map_tex = nullptr;
     Uint32 map_at = 0, map_saved = 0;
-    auto press_b = [&] {   // gamepad B, keyboard v
+    auto toggle_map = [&] {
+        map_on = !map_on;
+        ride.event(SDL_GetTicks(), "floor map %s", map_on ? "shown" : "hidden");
+        printf("Floor map %s%s\n", map_on ? "shown" : "hidden", map_on && !seek_req ? " (while Find Mickey is on)" : "");
+        fflush(stdout);
+    };
+    auto next_overlay = [&] {
         if (!camera) return;
         overlay = (overlay + 1) % 4;
         ride.event(SDL_GetTicks(), "overlay %s", OVERLAY_NAME[overlay]);
         printf("Overlay: %s\n", OVERLAY_NAME[overlay]);
         fflush(stdout);
+    };
+
+    auto press_b = [&] {   // the floor map; a second press soon after puts it back and changes the overlay
+        Uint32 t = SDL_GetTicks();
+        toggle_map();
+        if (b_last && t - b_last <= DOUBLE_PRESS_MS) {
+            b_last = 0;
+            next_overlay();
+        } else b_last = t;
     };
 
     // D-pad: speed and wheel balance, like the arrow keys
@@ -867,6 +888,7 @@ int main(int argc, char** argv) {
                 fflush(stdout);
             }
         }
+        else if (is("map", 1)) { if (want != map_on) toggle_map(); }
         else if (is("overlay", 1)) { if (v >= 0 && v < 4) overlay = v; }
         else if (is("speed", 1)) speed = std::min(SPEED_MAX, std::max(SPEED_MIN, v));
         else if (is("faster", 0)) speed = std::min(SPEED_MAX, speed + SPEED_STEP);
@@ -1028,7 +1050,8 @@ int main(int argc, char** argv) {
                 }
                 else if (k == SDLK_SPACE || k == SDLK_m) { pan = 90; tilt = 90; follow.manual(SDL_GetTicks()); }
                 else if (k == SDLK_c) { if (camera) camera_off(); else camera_on(); }
-                else if (k == SDLK_v) press_b();
+                else if (k == SDLK_v) next_overlay();
+                else if (k == SDLK_b) toggle_map();
                 else if (k == SDLK_ESCAPE) {
                     if (help_shown) help_shown = false;   // Esc closes help first, not RCBot3
                     else { quit_robu = true; running = false; }
@@ -1782,7 +1805,7 @@ int main(int argc, char** argv) {
             j.num("mode", link && robu_auto ? 2 : auto_req ? 1 : seek_req ? (seek_code ? 4 : 3) : 0);
             j.str("doing", seek_req && seek_code ? MickeySeeker::text(seek_code) : "");
             j.flag("follow", follow.on).flag("seek", seek_req).flag("floor", floor_on).flag("auto", auto_req);
-            j.flag("lock", wheel_lock).num("locked", link ? robu_lock : 0).flag("record", ride.on()).num("overlay", overlay);
+            j.flag("lock", wheel_lock).num("locked", link ? robu_lock : 0).flag("record", ride.on()).num("overlay", overlay).flag("map", map_on);
             j.num("guard", guard_level).num("guardcm", guard_cm);
             j.flag("mac", !held.empty() || std::max(std::fabs(pad.axis(SDL_CONTROLLER_AXIS_RIGHTX)),
                                                     std::fabs(pad.axis(SDL_CONTROLLER_AXIS_RIGHTY))) > STICK_DEADZONE);
@@ -1919,7 +1942,7 @@ int main(int argc, char** argv) {
                 map_tex = to_texture(ren, map_tex, map_bgra);
                 if (ride.on() && now - map_saved >= 5000) { map_saved = now; ride.map(now, map_img); }
             }
-            map_shown = seeking && map_tex;
+            map_shown = map_on && seeking && map_tex;
         }
         // drawing in window coordinates, at the display's pixel density (2 on a Retina
         // screen): video with its overlays, then the panel: direction pad with link light,

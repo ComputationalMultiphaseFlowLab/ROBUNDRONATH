@@ -4,6 +4,7 @@
 #ifndef DETECTION_WORKER_H
 #define DETECTION_WORKER_H
 
+#include "mickey_colours.h"
 #include "../connectivity/video_receiver.h"
 #include "yolox_detector.h"
 #include <opencv2/core.hpp>
@@ -72,6 +73,7 @@ struct DetectionWorker {
                 if (mk) {
                     if (zoom && (mickey_turn++ & 1)) z = mickey.detect_in(frame, roi, 0.25f, true);
                     else { z = mickey.detect(frame, 0.25f, true); zoom = false; }
+                    for (Detection& b : z) b.colours = mickey_colours(frame, b.box);
                 } else if (zoom) z = detector.detect_in(frame, roi, 0.3f, true);
                 double took = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - t0).count();

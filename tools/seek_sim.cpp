@@ -575,6 +575,10 @@ int main(int argc, char** argv) {
     MAP_OCC_KEEP_MS = (unsigned)envi("SIM_OCC_KEEP_S", MAP_OCC_KEEP_MS / 1000) * 1000;
     MAP_GOAL_GAIN = envi("SIM_GOAL_GAIN", MAP_GOAL_GAIN) != 0;
     SEEK_GOAL_COMMIT = envi("SIM_GOAL_COMMIT", SEEK_GOAL_COMMIT) != 0;
+    MAP_TURN_CM_DEG = envi("SIM_TURN_COST", lround(MAP_TURN_CM_DEG * 100)) / 100.0;   // (hundredths of a cm per degree)
+    MAP_LEG_SHORT_CM = envi("SIM_LEG_SHORT", lround(MAP_LEG_SHORT_CM));
+    SEEK_PURSUE_MAP_RECENT_MS = (unsigned)envi("SIM_PURSUE_RECENT_S", SEEK_PURSUE_MAP_RECENT_MS / 1000) * 1000;
+    SEEK_LOOK_NEW = (int)envi("SIM_LOOK_NEW", SEEK_LOOK_NEW);
     SEEK_FLOOR_MAP = envi("SIM_FLOOR_MAP", SEEK_FLOOR_MAP) != 0;
     SEEK_CAM_STOP = envi("SIM_CAM_STOP", SEEK_CAM_STOP) != 0;
 #ifdef SEEK_HAS_PURSUE

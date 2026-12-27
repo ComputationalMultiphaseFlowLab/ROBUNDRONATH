@@ -190,6 +190,11 @@ struct FollowTarget {
     // far ones are judged as before). A track is verified once one of its boxes is, and stays so; a near
     // box is sure only on a verified track; a track with VERIFY_DOUBT_N near uncut boxes and none verified
     // is doubted: not the doll (Find Mickey sets it aside)
+    // ... or once COLOURS_N of its near boxes (surer than COLOURS_MIN_SCORE; each without takes one off) have the doll's
+    // colours (mickey_colours.h): from the side and behind the general model says person, never teddy bear
+    static constexpr int COLOURS_N = 5;
+    static constexpr double COLOURS_MIN_SCORE = 0.45;
+    static constexpr double COLOURS_SURE_SCORE = 0.8;   // such a box counts twice (a glimpse of three; false ones with the colours: 0.35 at most)
     static constexpr double VERIFY_NEAR_SHARE = 80.0 / 480;   // a box this share of the frame's height: near
     static constexpr double VERIFY_IOU = 0.3;
     static constexpr unsigned VERIFY_WINDOW_MS = 150;        // the general model's boxes this recent count
@@ -233,7 +238,7 @@ struct FollowTarget {
         general_.clear();
         verified_ = rejected_ = false;
         verified_at_ = 0;
-        near_n_ = 0;
+        near_n_ = colours_n_ = 0;
         persons_.clear();
         carrier_ = false;
         moved_at_ = now - STEP_SETTLE_MS;   // free to move at once
@@ -395,7 +400,8 @@ struct FollowTarget {
                 verified_ = verified_at_ && now - verified_at_ < VERIFY_KEEP_MS &&
                             std::fabs(apw - verified_pan_) < VERIFY_KEEP_DEG && std::fabs(at - verified_tilt_) < 2 * VERIFY_KEEP_DEG;
                 rejected_ = false;
-                near_n_ = 0;
+                near_n_ = colours_n_ = 0;
+                track_from_ = tc;
                 carrier_ = false;   // the doll again
                 fp_.reset(apw, ra, 400);
                 ft_.reset(at, rt, 400);
@@ -412,7 +418,12 @@ struct FollowTarget {
             const cv::Rect& bb = best->box;
             bool bcut = bb.x <= 2 || bb.y <= 2 || bb.x + bb.width >= frame_w - 2 || bb.y + bb.height >= frame_h - 2;
             bool near = bb.height >= VERIFY_NEAR_SHARE * frame_h;
+            if (near && best->score >= COLOURS_MIN_SCORE) colours_n_ = best->colours ? colours_n_ + (best->score >= COLOURS_SURE_SCORE ? 2 : 1) : std::max(0, colours_n_ - 1);
+            if (colours_n_ >= COLOURS_N && best->colours) ver = true;
             if (ver) {
+                if (!verified_ && !rejected_)   // this track's boxes until now were the doll too
+                    for (Sighting& o : sightings_)
+                        if (!later(track_from_, o.t) && o.score >= STRICT_MIN_SCORE) o.sure = true;
                 verified_ = true;
                 rejected_ = false;   // it was the doll after all
                 verified_at_ = now ? now : 1;
@@ -642,7 +653,8 @@ private:
     // (uncut), set aside by Find Mickey; where and when the last verified box was
     std::deque<std::pair<unsigned, cv::Rect>> general_;
     bool verified_ = false, rejected_ = false;
-    int near_n_ = 0;
+    int near_n_ = 0, colours_n_ = 0;
+    unsigned track_from_ = 0;   // the track's first box
     unsigned verified_at_ = 0;
     double verified_pan_ = 90, verified_tilt_ = 90;
     bool verify(const cv::Rect& b, unsigned now) const {

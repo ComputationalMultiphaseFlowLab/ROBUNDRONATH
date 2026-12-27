@@ -220,6 +220,9 @@ static const unsigned SEEK_CAM_FRESH_MS = 400;
 static bool           SEEK_GOAL_COMMIT  = false;
 // PURSUE (see above); false: ALIGN, APPROACH and ARRIVED as before (simulator SIM_PURSUE=0)
 static bool           SEEK_PURSUE       = true;
+// a LOOK at the end of an exploring leg leaves out the pans that would show fewer than this many cells not seen yet
+// (0: always all four)
+static int            SEEK_LOOK_NEW     = 3;   // (seek_sim, 1584 runs: found 1010, all four pans always 993: no more, a little sooner)
 static bool           SEEK_LOOK_ASIDE   = true;   // a look-only goal still unseen after the look: set aside (simulator knob)
 static const double   SEEK_PURSUE_TURN_DEG = 8;     // near and still, the doll further aside than this (in the picture) ...
 static const unsigned SEEK_PURSUE_TURN_MS = 200;    // ... this long: ROBU spins toward it (the head stays on it)
@@ -227,7 +230,7 @@ static const double   SEEK_PURSUE_AHEAD_DEG = 8;    // ROBU drives only with the
 static const double   SEEK_PURSUE_GO_CM = 85, SEEK_PURSUE_HOLD_CM = 65;   // drive beyond GO, until HOLD (close: the doll large in the picture)
 static const double   SEEK_PURSUE_CARRIER_GO_CM = 130, SEEK_PURSUE_CARRIER_HOLD_CM = 100;   // a person: further off
 static const unsigned SEEK_PURSUE_BLIND_MS = 500;   // the doll unseen this long: no driving (turning still)
-static const unsigned SEEK_PURSUE_MAP_RECENT_MS = 30000;   // following the doll: only map walls put there this recently
+static unsigned       SEEK_PURSUE_MAP_RECENT_MS = 30000;   // following the doll: only map walls put there this recently
 static const double   SEEK_PURSUE_NEAR_CLEAR_CM = 20;   // the bumper stops this far short of the doll
 static const double   SEEK_PURSUE_BUMP_CLEAR_CM = 40;   // the map's bumper ignores walls this near the doll
 static const int      SEEK_PURSUE_VEER = 4;          // a wall on the map at one side just ahead: veer this many balance steps,
@@ -617,7 +620,7 @@ public:
                 mark_seen(heading_ + pan - 90, now);   // looked at that way: not there
                 map_.view(x_, y_, heading_ + pan - 90, SEEK_VIEW_HALF_DEG, view_range(pan_cm_, MAP_VIEW_CM), now);
                 pan_cm_ = -1;
-                if (++scan_i_ >= SEEK_SCAN_N) { after_look(now); break; }
+                if (++scan_i_ >= scan_n_) { after_look(now); break; }
                 scan_at_ = now;
                 pan = SEEK_SCAN_PAN[scan_order_[scan_i_]];
             }
@@ -823,6 +826,9 @@ private:
     unsigned last_edge_ = 0;
     // phases
     bool rotated_ = false, after_align_ = false, lost_turned_ = false, backed_off_ = false;
+    int scan_n_ = SEEK_SCAN_N;            // this LOOK's pans
+    double look_odo_mm_ = -1e9, look_heading_ = 0;   // the odometer and the heading at the last LOOK
+    bool map_look_done_ = false;         // turned to floor not seen yet: this LOOK is for it
     int scan_i_ = 0, scan_order_[SEEK_SCAN_N] = {0, 1, 2, 3}, av_goal_ = 0, block_n_ = 0;
     double room_left_ = 1e9, room_right_ = 1e9;   // LOOK's least sensor readings each side
     static const int SEEK_BINS = 360 / SEEK_BIN_DEG;
@@ -1450,14 +1456,33 @@ private:
         for (int i = 0; i < SEEK_SCAN_N; i++) scan_order_[i] = from_low ? i : SEEK_SCAN_N - 1 - i;
         scan_i_ = 0;
         scan_at_ = now;
+        scan_n_ = SEEK_SCAN_N;
+        bool drove = map_leg_ && fabs(odo_mm_ - look_odo_mm_) >= 200;
+        // (from the same place, the same way as the last LOOK: all four, else it looks the same way again and again:
+        // ride 20261227_224933, seven times)
+        bool moved = fabs(odo_mm_ - look_odo_mm_) >= 100 || fabs(wrap180(heading_ - look_heading_)) > SEEK_ALIGN_DEG;
+        if (SEEK_LOOK_NEW > 0 && moved && rotated_ && (map_leg_ || map_look_done_) && !(last_seen_ && now - last_seen_ < 6000)) {
+            int n = 0, best = scan_order_[0], best_g = -1;
+            for (int i = 0; i < SEEK_SCAN_N; i++) {
+                int k = scan_order_[i], g = map_.view_gain(x_, y_, heading_ + SEEK_SCAN_PAN[k] - 90, SEEK_VIEW_HALF_DEG, MAP_GAIN_CM, now);
+                if (g > best_g) { best_g = g; best = k; }
+                if (g >= SEEK_LOOK_NEW) scan_order_[n++] = k;
+            }
+            if (!n && !drove) scan_order_[n++] = best;   // (from a leg not driven: one look at least)
+            scan_n_ = n;
+        }
+        map_look_done_ = false;
+        look_odo_mm_ = odo_mm_;
+        look_heading_ = heading_;
         room_left_ = room_right_ = 1e9;
         look_room_max_ = 0;
         pan_cm_ = -1;
+        if (!scan_n_) { look_room_max_ = -1; after_look(now); return; }   // nothing new to see from here: on
         pan = SEEK_SCAN_PAN[scan_order_[0]];
         tilt = SEEK_SCAN_TILT;
     }
     void after_look(unsigned now) {
-        crumbs_.push_back({now ? now : 1, x_, y_, look_room_max_});
+        crumbs_.push_back({now ? now : 1, x_, y_, std::max(0.0, look_room_max_)});
         while (crumbs_.size() > 300) crumbs_.pop_front();
         if (!rotated_) {
             rotated_ = true;
@@ -1537,7 +1562,7 @@ private:
     }
     void explored(unsigned now) {   // turned the way to explore (or toward a hint): drive it, or look
         explore_turn_ = false;
-        if (map_look_) { map_look_ = false; pan = SEEK_SCAN_PAN[0]; tilt = SEEK_SCAN_TILT; rest(N_LOOK, now, true); }   // (rested: the turn measured)
+        if (map_look_) { map_look_ = false; map_look_done_ = true; pan = SEEK_SCAN_PAN[0]; tilt = SEEK_SCAN_TILT; rest(N_LOOK, now, true); }   // (rested: the turn measured)
         else if (map_leg_) map_go(now);
         else if (hint_leg_) { pan = 90; tilt = 90; rest(N_HINTGO, now, true); }
         else rest(N_ROAM, now, true);
@@ -1588,7 +1613,7 @@ private:
                     std::min(back.room, 999.0), hypot(back.x - x_, back.y - y_));
             }
         }
-        if (!p.ok) p = map_.plan(x_, y_, now);
+        if (!p.ok) p = map_.plan(x_, y_, now, -1e9, 0, heading_);
         // a leg the map's bumper would stop at once (the planner lets ROBU start beside something): its goal aside, another
         for (int k = 0; k < 3 && p.ok && !p.look_only; k++) {
             double go = hypot(p.wx - x_, p.wy - y_), way = atan2(p.wy - y_, p.wx - x_) * 180 / M_PI;
@@ -1596,7 +1621,7 @@ private:
             if (go < 25 || !map_.wall_ahead(x_, y_, way, std::min(SEEK_MAP_BUMP_CM, go + SEEK_MAP_BUMP_PAST_CM))) break;
             map_.set_aside(p.gx, p.gy, SEEK_MAP_ASIDE_CM, now, SEEK_MAP_ASIDE_MS);
             map_.set_aside(p.wx, p.wy, SEEK_MAP_ASIDE_CM, now, SEEK_MAP_ASIDE_MS);
-            p = map_.plan(x_, y_, now);
+            p = map_.plan(x_, y_, now, -1e9, 0, heading_);
         }
         if (!p.ok) { plan_.ok = false; return false; }
         plan_ = p;
@@ -1610,7 +1635,7 @@ private:
                 turn > 0 ? "left" : "right");
             map_leg_ = false;
             if (fabs(turn) > SEEK_ALIGN_DEG) { map_look_ = true; explore_turn_ = true; align(now, turn, SEEK_SCAN_TILT); }
-            else begin_look(now);
+            else { map_look_done_ = true; begin_look(now); }
             return true;
         }
         hint_go_cm_ = go;

@@ -198,6 +198,19 @@ Not every box is believed:
     as tall as wide (a rock on a shelf passed as the doll once, and a round
     Mickey plush on a shelf gives boxes 0.93 times as tall as wide).
 \end{itemize}
+A \emph{near} box (80\,px or taller, about 1.5\,m) must also be verified,
+because the Mickey model alone was fooled by an air purifier, a vacuum
+cleaner and a foot. Either of two checks will do:
+\begin{itemize}
+  \item the general object model sees a teddy bear in the same place. From
+    the side or behind it says ``person'' instead, and on 27 December 2026
+    ROBU rejected the real doll 1\,m away because of it;
+  \item the doll's colours (\texttt{vision/mickey\_colours.h}): red shorts in
+    the lower part of the box and black above, which show from every side. It
+    takes about five such boxes, or three very sure ones. Replayed on six
+    recorded rides, this confirmed the doll from the side and from behind,
+    and none of the known false ones.
+\end{itemize}
 The video reaches the Mac about 160\,ms late. Follow Mickey reads each
 detection against where the head pointed when its frame was taken, and
 smooths the doll's direction and distance with Kalman filters. A sighting
@@ -671,7 +684,9 @@ One run is
 \section{S-SLAM: knowing where ROBU is}
 \label{sec:sslam}
 
-Find Mickey keeps a floor map (\texttt{main/explore\_map.h}): $128\times128$
+Find Mickey keeps a floor map (\texttt{main/explore\_map.h}), drawn on the video
+while it runs. Gamepad B, key \texttt{b} or the iPad's ``Find Mickey's floor
+map'' button hides or shows it; ROBU keeps mapping either way. The map has $128\times128$
 cells of 20\,cm, filled in by the sonar and by what the camera has looked
 at, and it drives to \emph{frontiers}, the edges of the floor seen so far
 (the method of Yamauchi \cite{yamauchi1997}). The map is only as good as

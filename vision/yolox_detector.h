@@ -30,6 +30,7 @@ struct Detection {
     int coco;         // index into COCO_CLASSES (0-79)
     float score;      // 0-1
     cv::Rect box;     // in frame pixels, clipped to the frame
+    bool colours = false;   // the doll's colours in it (mickey_colours.h; the Mickey model's boxes in detection_worker.h)
 };
 
 extern const char* const VOC_CLASSES[21];
