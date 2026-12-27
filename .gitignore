@@ -1,4 +1,4 @@
-# ride data recorded by rc_remote3: stays on this Mac, not in git (old logs: ~/ROBU_ride_logs)
+# ride data: rc_remote3 records into ~/ROBU_runs/rides on this Mac (never in git); older copies here
 /ride_logs/
 /floor_cam.txt
 # build outputs and caches

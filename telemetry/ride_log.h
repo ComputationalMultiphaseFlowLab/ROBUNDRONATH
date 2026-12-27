@@ -1,7 +1,7 @@
 // Ride recording for rc_remote3: everything about a drive, saved on this computer only (never
 // on ROBU), for tuning obstacle avoidance and the floor camera afterwards.
 //
-// A folder per recording, ride_logs/<date>_<time>/ beside rc_remote3.exe:
+// A folder per recording, ~/ROBU_runs/rides/<date>_<time>/ (remote_config.h, rides_dir()):
 //   drive.csv    every command sent to ROBU (cmd) and every telemetry packet (tele): what was
 //                asked (direction, set speed, wheel balance, camera angles, mode) and what
 //                ROBU did (PWM per wheel, ultrasonic distance, wheel speeds, encoder edges,
@@ -15,6 +15,13 @@
 //                magnified one, its crop), the Mickey model's boxes (score:x:y:w:h, frame pixels;
 //                ';'-joined), what Follow Mickey made of them, the far-box hint, the head, and
 //                Find Mickey's phase and encoder heading
+//   objects.csv  per detection pass of the whole frame: every box (coco:score:x:y:w:h, frame pixels;
+//                ';'-joined), the head, and Find Mickey's heading and place (cm) when it is on: the
+//                objects as landmarks, for S-SLAM (docs/robu.tex) tried on recordings
+//   turn.csv     every match of Find Mickey's camera turn check (turn_check.h): the keyframe, the drive
+//                since it, the encoders' turn and the pictures', whether it corrected the heading
+// drive.csv's telemetry rows also carry Find Mickey's pose (heading, place on its map) while it is on.
+// Recording is for development test runs only: rc_remote3 records nothing unless asked (ROBU_RECORD=1, r).
 // t_ms in every file: milliseconds since the recording started (the same clock everywhere).
 // Frames are written on a background thread so the remote never waits for the disk.
 #ifndef RIDE_LOG_H
@@ -42,7 +49,7 @@ public:
     bool on() const { return drive_ != nullptr; }
     const std::string& folder() const { return dir_; }
 
-    // a new recording folder under base (ride_logs is created if needed)
+    // a new recording folder under base (base is created if needed)
     bool start(const std::string& base, unsigned now_ms)
     {
         stop();
@@ -56,14 +63,17 @@ public:
         drive_ = open("drive.csv", "t_ms,type,seq,dir,speed_set,balance,pan,tilt,camera,auto,"
                                    "pwm_left,pwm_right,distance_cm,speed_left,speed_right,edges_left,edges_right,"
                                    "stalled,auto_state,head_pan,head_tilt,head_still_ms,"
-                                   "robu_ms,pings,reading_cm,ping_ms,done_goal,done_why,goal,limit_edges,coast_ms,stop_cm");
+                                   "robu_ms,pings,reading_cm,ping_ms,done_goal,done_why,goal,limit_edges,coast_ms,stop_cm,"
+                                   "seek_on,seek_heading,seek_x,seek_y");
         floor_ = open("floor.csv", "t_ms,frame,light,valid,learning_floor,calibrated,horizon,k,nearest_cm,ms,sonar_cm,objects,surfaces,"
                                    "rows,ranges,blocked,verified");
         system_ = open("system.csv", "t_ms,cpu_pct,temp_c,throttled,wifi_dbm,arm_mhz,core_v");
         events_ = open("events.csv", "t_ms,event");
         mickey_ = open("mickey.csv", "t_ms,pass,look,roi_x,roi_y,roi_w,roi_h,boxes,seen,count,dist_cm,fill,meas_ms,meas_pan,"
                                      "meas_tilt,hint_ms,hint_pan,hint_dist_cm,head_pan,head_tilt,seek_phase,seek_heading");
-        if (!drive_ || !floor_ || !system_ || !events_ || !mickey_) { stop(); return false; }
+        objects_ = open("objects.csv", "t_ms,pass,boxes,head_pan,head_tilt,seek_on,seek_heading,seek_x,seek_y");
+        turn_ = open("turn.csv", "t_ms,key_ms,moved_cm,pred_deg,matched,meas_deg,inliers,applied,corr_deg,heading,head_pan");
+        if (!drive_ || !floor_ || !system_ || !events_ || !mickey_ || !objects_ || !turn_) { stop(); return false; }
         t0_ = now_ms;
         next_frame_ = 0;
         running_ = true;
@@ -80,7 +90,7 @@ public:
             cv_.notify_all();
             writer_.join();
         }
-        for (FILE** f : {&drive_, &floor_, &system_, &events_, &mickey_})
+        for (FILE** f : {&drive_, &floor_, &system_, &events_, &mickey_, &objects_, &turn_})
             if (*f) { fclose(*f); *f = nullptr; }
     }
     unsigned t(unsigned now_ms) const { return now_ms - t0_; }
@@ -88,7 +98,7 @@ public:
     void cmd(unsigned now, unsigned seq, int dir, int speed, int balance, int pan, int tilt, bool camera, bool autoreq)
     {
         if (drive_)
-            fprintf(drive_, "%u,cmd,%u,%d,%d,%d,%d,%d,%d,%d,,,,,,,,,,,,,,,,,,,,,,\n", t(now), seq, dir, speed, balance,
+            fprintf(drive_, "%u,cmd,%u,%d,%d,%d,%d,%d,%d,%d,,,,,,,,,,,,,,,,,,,,,,,,,,\n", t(now), seq, dir, speed, balance,
                     pan, tilt, camera, autoreq);
     }
     // a step of obstacle avoidance sent to ROBU (ROBU3B); auto = the avoider's state
@@ -96,18 +106,20 @@ public:
               int coast_ms, double stop_cm)
     {
         if (drive_)
-            fprintf(drive_, "%u,step,%u,%d,%d,%d,%d,90,,%d,,,,,,,,,,,,,,,,,,,%d,%.1f,%d,%.1f\n", t(now), seq, dir, speed,
+            fprintf(drive_, "%u,step,%u,%d,%d,%d,%d,90,,%d,,,,,,,,,,,,,,,,,,,%d,%.1f,%d,%.1f,,,,\n", t(now), seq, dir, speed,
                     balance, pan, state, goal, limit, coast_ms, stop_cm);
     }
     void tele(unsigned now, int dir, int pwm_l, int pwm_r, double dist, int camera, double sl, double sr, long el,
               long er, int stalled, int auto_state, int head_pan, int head_tilt, unsigned still,
               unsigned robu_ms = 0, unsigned pings = 0, double reading = -1, unsigned ping_ms = 0, int done_goal = -1,
-              int done_why = 0)
+              int done_why = 0, int seek_on = -1, double seek_heading = 0, double seek_x = 0, double seek_y = 0)
     {
-        if (drive_)
-            fprintf(drive_, "%u,tele,,%d,,,,,%d,,%d,%d,%.0f,%.1f,%.1f,%ld,%ld,%d,%d,%d,%d,%u,%u,%u,%.1f,%u,%d,%d,,,,\n",
-                    t(now), dir, camera, pwm_l, pwm_r, dist, sl, sr, el, er, stalled, auto_state, head_pan, head_tilt,
-                    still, robu_ms, pings, reading, ping_ms, done_goal, done_why);
+        if (!drive_) return;
+        fprintf(drive_, "%u,tele,,%d,,,,,%d,,%d,%d,%.0f,%.1f,%.1f,%ld,%ld,%d,%d,%d,%d,%u,%u,%u,%.1f,%u,%d,%d,,,,", t(now), dir,
+                camera, pwm_l, pwm_r, dist, sl, sr, el, er, stalled, auto_state, head_pan, head_tilt, still, robu_ms, pings,
+                reading, ping_ms, done_goal, done_why);
+        if (seek_on >= 0) fprintf(drive_, ",%d,%.1f,%.1f,%.1f\n", seek_on, seek_heading, seek_x, seek_y);   // Find Mickey's pose
+        else fprintf(drive_, ",,,,\n");
     }
     void system(unsigned now, double cpu, double temp, unsigned throttled, int dbm, double mhz, double volts)
     {
@@ -137,6 +149,23 @@ public:
                 pass, zoom ? "zoom" : "whole", roi.x, roi.y, roi.width, roi.height, boxes.c_str(), seen, count, dist,
                 fill, tt(meas_t), meas_pan, meas_tilt, tt(hint_t), hint_pan, hint_dist, head_pan, head_tilt, phase,
                 heading);
+    }
+    // one detection pass of the whole frame (see objects.csv above)
+    void objects(unsigned now, unsigned long long pass, const std::string& boxes, int head_pan, int head_tilt, bool seek_on,
+                 double heading, double x, double y)
+    {
+        if (!objects_) return;
+        fprintf(objects_, "%u,%llu,%s,%d,%d,%d,%.1f,%.1f,%.1f\n", t(now), pass, boxes.c_str(), head_pan, head_tilt, seek_on,
+                heading, x, y);
+    }
+    // one match of the turn check (see turn.csv above): the keyframe (its time in the remote's clock), how far
+    // ROBU drove since, the encoders' turn and the pictures' (if matched), applied or not and the correction
+    void turn(unsigned now, unsigned key_t, double moved, double pred, bool matched, double meas, int inliers, bool applied,
+              double corr, double heading, double pan)
+    {
+        if (!turn_) return;
+        fprintf(turn_, "%u,%ld,%.1f,%.2f,%d,%.2f,%d,%d,%.2f,%.1f,%.0f\n", t(now), (long)key_t - (long)t0_, moved, pred, matched,
+                meas, inliers, applied, corr, heading, pan);
     }
     void event(unsigned now, const char* fmt, ...)
     {
@@ -176,12 +205,13 @@ public:
     }
     void flush()   // about once a second, so a crash loses little
     {
-        for (FILE* f : {drive_, floor_, system_, mickey_}) if (f) fflush(f);
+        for (FILE* f : {drive_, floor_, system_, mickey_, objects_, turn_}) if (f) fflush(f);
     }
 
 private:
     std::string dir_;
-    FILE *drive_ = nullptr, *floor_ = nullptr, *system_ = nullptr, *events_ = nullptr, *mickey_ = nullptr;
+    FILE *drive_ = nullptr, *floor_ = nullptr, *system_ = nullptr, *events_ = nullptr, *mickey_ = nullptr,
+         *objects_ = nullptr, *turn_ = nullptr;
     unsigned t0_ = 0, next_frame_ = 0;
     std::thread writer_;
     std::mutex mutex_;

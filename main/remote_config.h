@@ -7,6 +7,7 @@
 #include <climits>
 #include <cstdlib>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -41,7 +42,7 @@ static const int HELP_BTN_X = PANEL_W - HELP_BTN_W - 16, HELP_BTN_Y = 12;
 static const Uint32 START_DOUBLE_MS = 500;      // gamepad Start / F1: a second press within this shuts ROBU down
 static const Uint32 RESTART_CONFIRM_MS = 3000;   // the second press must come within this
 
-// the folder rc_remote3.exe is in: its files (models, floor_cam.txt, ride_logs/) are found from there
+// the folder rc_remote3.exe is in: its files (models, floor_cam.txt) are found from there
 static std::string exe_dir() {
     char path[PATH_MAX] = "";
 #ifdef __APPLE__
@@ -55,6 +56,19 @@ static std::string exe_dir() {
     std::string p = (path[0] && realpath(path, real)) ? real : ".";
     size_t slash = p.rfind('/');
     return slash == std::string::npos ? "." : p.substr(0, slash);
+}
+
+// where development test runs are recorded, on this computer only: ~/ROBU_runs/rides. Every recording,
+// simulation and model is kept under ~/ROBU_runs, outside the repo (ROBU_RUNS=<folder>: another place).
+// Nothing is recorded in everyday use: only with ROBU_RECORD=1, or r pressed (rc_remote3)
+static std::string runs_dir() {
+    const char* r = getenv("ROBU_RUNS");
+    const char* home = getenv("HOME");
+    return r && *r ? r : home ? std::string(home) + "/ROBU_runs" : exe_dir() + "/ROBU_runs";
+}
+static std::string rides_dir() {   // (made when first needed)
+    mkdir(runs_dir().c_str(), 0755);
+    return runs_dir() + "/rides";
 }
 
 #endif

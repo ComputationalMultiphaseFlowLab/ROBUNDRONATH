@@ -12,14 +12,18 @@ ultrasonic sensor), driven from a Mac.
 | `sensors/` | Sensor drivers: the ultrasonic distance sensor (`sonar.h`; RCBot3 and straight_cal) |
 | `vision/` | Computer vision: YOLOX object detection and its thread (`detection_worker.h`), Follow Mickey, floor vision, getball's ball finder; the models in `vision/models/` |
 | `connectivity/` | Links: ROBU's camera streamer (`Client.cpp`), the remote's video receiver, sockets, stream settings (`config.h`); the remote's link to ROBU (`robu_link.h`: starting RCBot3 over ssh, the command socket, restart and shutdown) |
-| `telemetry/` | What ROBU reports (`robu_status.h`) and recording what it does: the remote's ride recordings (`ride_log.h`) and wheel samples (`wheel_log.h`) in `ride_logs/`, and `ride_recorder.py` (records RCBot3's packets on ROBU) |
+| `telemetry/` | What ROBU reports (`robu_status.h`) and recording what it does: the remote's ride recordings (`ride_log.h`) and wheel samples (`wheel_log.h`) in `~/ROBU_runs/rides/`, and `ride_recorder.py` (records RCBot3's packets on ROBU) |
 | `tools/` | Calibration and tests: `straight_cal`, `wheel_lock_sim`, `wheel_learn.py`, `avoid_sim`, `floor_tune`, `burst_cal` |
 | `docs/` | Documentation (LaTeX) |
 
 Everything is built from this folder with the Makefile: object files go in `build/`, and the
 programs (`*.exe`) land here,
-beside their run-time files (`wheel_cal.txt` on ROBU; `floor_cam.txt`, `ride_logs/` and
-`object.txt` on the Mac). `make clean` removes `build/` and the programs, and keeps those files.
+beside their run-time files (`wheel_cal.txt` on ROBU; `floor_cam.txt` and `object.txt` on the
+Mac). `make clean` removes `build/` and the programs, and keeps those files.
+
+Run data stays on the Mac, outside the repo, in `~/ROBU_runs`: `rides/` (the remote's ride
+recordings and wheel logs), `sims/` (the Find Mickey simulator's scenarios, models and runs),
+`models/` (models under trial) and `analysis/` (scripts and results of each session's analysis).
 
 ## Programs
 

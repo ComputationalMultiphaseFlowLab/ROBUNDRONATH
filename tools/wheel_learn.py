@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """wheel_learn.py: learn how ROBU's wheels follow their power, from the wheel logs rc_remote3
-keeps on this computer (ride_logs/wheels_*.csv, wheel_log.h), to make ROBU drive straight.
+keeps on this computer (~/ROBU_runs/rides/wheels_*.csv, wheel_log.h), to make ROBU drive straight.
 
 For each wheel and direction (ahead, back):
   * speed against PWM in steady driving (past the start, power steady): a table, and a straight
@@ -12,7 +12,7 @@ Also, per direction, with and without the straight lock:
   * the coasting after a stop, per wheel
   * the heading change of each straight drive (from the encoders: 2.2 degrees an edge)
 
-  python3 tools/wheel_learn.py [wheels_*.csv ...]        (default: every ride_logs/wheels_*.csv)
+  python3 tools/wheel_learn.py [wheels_*.csv ...]        (default: every ~/ROBU_runs/rides/wheels_*.csv)
   python3 wheel_learn.py --cal ...                 also print the ratios as wheel_cal.txt lines
 
 Encoder edges: 40 a wheel turn, 5.1 mm each. Speeds are in edges a second (x 5.1 = mm/s).
@@ -129,9 +129,9 @@ def speed_at(table, p):
 
 def main():
     args = [x for x in sys.argv[1:] if not x.startswith("--")]
-    paths = args or sorted(glob.glob(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ride_logs", "wheels_*.csv")))
+    paths = args or sorted(glob.glob(os.path.join(os.environ.get("ROBU_RUNS") or os.path.expanduser("~/ROBU_runs"), "rides", "wheels_*.csv")))
     if not paths:
-        print("No wheel logs (ride_logs/wheels_*.csv): drive ROBU with rc_remote3 first.")
+        print("No wheel logs (~/ROBU_runs/rides/wheels_*.csv): drive ROBU with rc_remote3 first.")
         return
     runs = load(paths)
     n = sum(len(a) for _, a in runs)

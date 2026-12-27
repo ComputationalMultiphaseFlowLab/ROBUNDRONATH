@@ -42,9 +42,9 @@ RCBOT3: main/RCBot3.cpp build/gpio_pin.o build/motor.o $(ROBOT_HEADERS) motor/wh
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
 REMOTE: main/rc_remote3.cpp $(VIDEO_OBJS) build/floor_vision.o vision/floor_vision.h vision/follow_target.h vision/detection_worker.h \
         connectivity/robu_link.h telemetry/ride_log.h telemetry/wheel_log.h telemetry/robu_status.h main/avoider.h main/mickey_seeker.h \
-        main/remote_config.h main/remote_input.h main/remote_canvas.h main/remote_panels.h
+        main/remote_config.h main/remote_input.h main/remote_canvas.h main/remote_panels.h vision/turn_check.h vision/turn_match.h
 	$(CXX) -std=c++17 -O2 -Wall main/rc_remote3.cpp $(VIDEO_OBJS) build/floor_vision.o $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) -o rc_remote3.exe
-# tests on the Mac: replay recorded rides through the floor camera (ride_logs/<ride> [--search] [--dump dir]),
+# tests on the Mac: replay recorded rides through the floor camera (~/ROBU_runs/rides/<ride> [--search] [--dump dir]),
 # and obstacle avoidance against a simulated ROBU and room
 FLOOR_TUNE: tools/floor_tune.cpp build/floor_vision.o vision/floor_vision.h build/yolox_detector.o
 	$(CXX) -std=c++17 -O2 -Wall tools/floor_tune.cpp build/floor_vision.o build/yolox_detector.o $(OPENCV_FLAGS) -o floor_tune.exe
@@ -52,7 +52,7 @@ AVOID_SIM: tools/avoid_sim.cpp main/avoider.h
 	$(CXX) -std=c++17 -O2 -Wall tools/avoid_sim.cpp -o avoid_sim.exe
 # seek_sim (on the Mac): Find Mickey (mickey_seeker.h, avoider.h, follow_target.h, unchanged) against a simulated
 # ROBU in a simulated flat, with ROBU's measured wheels, turns, sonar, Wi-Fi and Mickey-model hit rates
-SEEK_SIM: tools/seek_sim.cpp main/mickey_seeker.h main/avoider.h vision/follow_target.h build/yolox_detector.o
+SEEK_SIM: tools/seek_sim.cpp main/mickey_seeker.h main/avoider.h vision/follow_target.h vision/turn_check.h build/yolox_detector.o
 	$(CXX) -std=c++17 -O2 -Wall tools/seek_sim.cpp build/yolox_detector.o $(OPENCV_FLAGS) -o seek_sim.exe
 
 # rc_remote3's newest-frame video receiver (connectivity/) and YOLOX detector (vision/)
@@ -96,7 +96,7 @@ build:
 	mkdir -p build
 
 # make clean: the object files (build/) and the programs; run-time files (wheel_cal.txt,
-# floor_cam.txt, ride_logs/, object.txt) are kept
+# floor_cam.txt, object.txt) are kept
 clean:
 	rm -rf build
 	rm -f *.exe

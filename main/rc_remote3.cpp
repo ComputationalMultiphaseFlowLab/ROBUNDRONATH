@@ -33,12 +33,13 @@
 //   v                  overlays on the video, in turn: detected objects / floor edges (the
 //                      obstacle avoidance view: floor boundary, distances, horizon) / both / none
 //                      (object detection pauses while its boxes are hidden)
-//   r                  ride recording on / off (on at start): commands, telemetry, floor camera
-//                      results and camera frames in ride_logs/<date_time>/ on this computer
-//                      (ride_log.h). ROBU_RECORD=0 ./rc_remote3.exe starts with it off.
-//                      Whatever r is, each wheel's power and encoder edges (RCBot3's ROBU3W, every
-//                      ~10 ms of driving) go to ride_logs/wheels_<date_time>.csv (wheel_log.h), to
-//                      learn how to drive straight (wheel_learn.py)
+//   r                  ride recording on / off, for development test runs only (off at start, and
+//                      nothing is recorded in everyday use): commands, telemetry, floor camera
+//                      results and camera frames in ~/ROBU_runs/rides/<date_time>/ on this computer
+//                      (ride_log.h). ROBU_RECORD=1 ./rc_remote3.exe starts with it on.
+//                      While recording, each wheel's power and encoder edges (RCBot3's ROBU3W, every
+//                      ~10 ms of driving) also go to ~/ROBU_runs/rides/wheels_<date_time>.csv
+//                      (wheel_log.h), to learn how to drive straight (wheel_learn.py)
 //   f                  floor camera on / off: where the floor ends in each frame (floor_vision.h),
 //                      learnt against the ultrasonic sensor; once calibrated its distances go to
 //                      ROBU for obstacle avoidance (calibration kept in floor_cam.txt)
@@ -156,6 +157,8 @@
 #include "../telemetry/robu_status.h"
 #include "avoider.h"
 #include "mickey_seeker.h"
+#include "../vision/turn_check.h"
+#include "../vision/turn_match.h"
 #include "remote_config.h"
 #include "remote_input.h"
 #include "remote_canvas.h"
@@ -209,7 +212,9 @@ int main(int argc, char** argv) {
     RideLog ride;   // recording of the drive, on this computer only (ride_log.h); r: on / off
     if (const char* fm = getenv("ROBU_FRAME_MS")) ride.frame_ms = std::max(30, atoi(fm));   // saved frames' spacing
     unsigned long long ride_pass = 0;   // the last detection pass written to the ride log
-    WheelLog wheel_log(dir + "/ride_logs");   // every wheel sample, always (wheel_log.h): net thread only
+    unsigned long long ride_obj_pass = 0;   // ... and to its objects.csv
+    WheelLog wheel_log(runs_dir() + "/rides");   // the wheel samples while recording (wheel_log.h): net thread only
+    std::atomic<bool> recording{false};          // a ride being recorded (and so the wheel samples)
     int ox = 0, win_w = PANEL_W, win_h = PANEL_H;   // the control panel sits right of the video
     int vid_w = VIDEO_W, vid_h = VIDEO_H;            // the video's size in the window (see below)
     bool video_waiting = true;                       // no frame since the camera came on
@@ -355,7 +360,7 @@ int main(int argc, char** argv) {
     printf("  hold w a s d to drive (release to stop)\n");
     printf("  up/down speed +/-25, 1-6 speed gears, left/right wheel balance, q reset balance\n");
     printf("  hold i k j l to move the camera, space centre,\n  c camera on/off, v overlays (objects / floor edges / both / none), f floor camera on/off\n");
-    printf("  r ride recording on/off (saved on this computer, in %s/ride_logs)\n", dir.c_str());
+    printf("  r ride recording on/off (saved on this computer, in %s)\n", rides_dir().c_str());
     printf("  x panel (essentials, + system info, hidden), h help (or click Help), o obstacle avoidance on/off, n Find Mickey on/off\n");
     printf("Gamepad (works with the window in the background too):\n");
     printf("  right stick drive (push further = faster, up to the set speed),\n  left stick camera (click: centre)\n");
@@ -372,15 +377,18 @@ int main(int argc, char** argv) {
             ride.event(SDL_GetTicks(), "recording stopped");
             printf("Recording stopped: %s\n", ride.folder().c_str());
             ride.stop();
-        } else if (ride.start(dir + "/ride_logs", SDL_GetTicks())) {
+            recording = false;
+        } else if (ride.start(rides_dir(), SDL_GetTicks())) {
             printf("Recording to %s (r: stop)\n", ride.folder().c_str());
+            recording = true;
         } else {
-            printf("Recording: cannot create a folder in %s/ride_logs\n", dir.c_str());
+            printf("Recording: cannot create a folder in %s\n", rides_dir().c_str());
         }
         fflush(stdout);
     };
+    // recording is for development test runs only: off unless asked for (ROBU_RECORD=1, or r)
     const char* rec_env = getenv("ROBU_RECORD");
-    if (!rec_env || strcmp(rec_env, "0") != 0) toggle_recording();
+    if (rec_env && *rec_env && strcmp(rec_env, "0") != 0) toggle_recording();
     Uint32 ride_flushed = 0;
 
     std::vector<int> held;      // direction keys currently down, in the order pressed
@@ -448,6 +456,13 @@ int main(int argc, char** argv) {
     // or the drawing; the main loop gets the packets after it. ROBU carries out each step itself:
     // turns and back-ups end on its encoders, and it stops on a close reading by itself. ----
     std::mutex net_mutex, av_mutex;
+    // Find Mickey's turn check from the camera (turn_check.h, turn_match.h): still pictures matched after
+    // ROBU spins or drives correct its heading. ROBU_TURN_CHECK=0: off
+    double tele_pan = 90;                     // under av_mutex: the head as ROBU last told it ...
+    unsigned tele_head_still = 0, tele_at = 0;   // ... still this long (ms) at tele_at
+    TurnCheck<TurnFeat> turn_check;           // the main loop's
+    TurnMatcher turn_match;
+    bool turn_check_on = !getenv("ROBU_TURN_CHECK") || atoi(getenv("ROBU_TURN_CHECK")) != 0;
     std::deque<std::string> net_queue;      // packets for the main loop
     Avoider avoider;                        // under av_mutex
     MickeySeeker seeker(avoider);           // Find Mickey (under av_mutex): roams with the avoider
@@ -495,8 +510,8 @@ int main(int argc, char** argv) {
             ssize_t n;
             while (ready > 0 && (n = recv(sock, buf, sizeof(buf) - 1, MSG_DONTWAIT)) > 0) {
                 buf[n] = 0;
-                if (!strncmp(buf, "ROBU3W ", 7)) {   // wheel samples: to the file, not the main loop
-                    wheel_log.packet(buf, now);
+                if (!strncmp(buf, "ROBU3W ", 7)) {   // wheel samples: to the file while recording, not the main loop
+                    if (recording) wheel_log.packet(buf, now);
                     continue;
                 }
                 if (!strncmp(buf, "ROBU3T ", 7)) {
@@ -511,6 +526,9 @@ int main(int argc, char** argv) {
                         std::lock_guard<std::mutex> lock(av_mutex);
                         robu_clock = ms;
                         robu_clock_at = now;
+                        tele_pan = hp;
+                        tele_head_still = still;
+                        tele_at = now;
                         bool want = brain_want, seek = seek_want;
                         if (!want) was_on = false;
                         if (!seek) seek_was = false;
@@ -1093,9 +1111,20 @@ int main(int argc, char** argv) {
                 robu_still = got >= 15 ? hstill : 0;
                 robu_still_at = now;
                 follow.head(now, robu_pan, robu_tilt);   // Follow Mickey: where the head was, frame by frame
-                ride.tele(now, robu_dir, robu_left, robu_right, robu_dist, robu_cam, wheel_left, wheel_right,
-                          got >= 11 ? el : -1, got >= 11 ? er : -1, got >= 11 ? stalled : 0, robu_auto, robu_pan,
-                          robu_tilt, robu_still, rms, pings, reading, ping_t, done_goal, done_why);
+                if (ride.on()) {   // (with Find Mickey's pose while it is on)
+                    int son = 0;
+                    double sh = 0, sx = 0, sy = 0;
+                    {
+                        std::lock_guard<std::mutex> lock(av_mutex);
+                        son = seeker.on();
+                        sh = seeker.heading();
+                        sx = seeker.pos_x();
+                        sy = seeker.pos_y();
+                    }
+                    ride.tele(now, robu_dir, robu_left, robu_right, robu_dist, robu_cam, wheel_left, wheel_right,
+                              got >= 11 ? el : -1, got >= 11 ? er : -1, got >= 11 ? stalled : 0, robu_auto, robu_pan,
+                              robu_tilt, robu_still, rms, pings, reading, ping_t, done_goal, done_why, son, sh, sx, sy);
+                }
                 if (got >= 11) {   // newer RCBot3: numbered, odometer, stall
                     if (!tseq_counting || ts <= tseq_newest) {   // first, or RCBot3 restarted
                         tseq_first = ts;
@@ -1216,6 +1245,70 @@ int main(int argc, char** argv) {
                             pan = seeker.pan;
                             tilt = seeker.tilt;
                         }
+                    }
+                    if (seek_req && turn_check_on) {   // the turn check: a still picture (the pose read, the
+                        bool run;                      // pictures matched outside the lock: ROBU is still)
+                        double th = 0, tx = 0, ty = 0, tp = 90;
+                        unsigned wheels = 0, head = 0;
+                        {
+                            std::lock_guard<std::mutex> lock(av_mutex);
+                            run = seeker.on();
+                            th = seeker.heading();
+                            tx = seeker.pos_x();
+                            ty = seeker.pos_y();
+                            tp = tele_pan;
+                            wheels = seeker.wheels_still_ms(now);
+                            head = tele_head_still + (now - tele_at);
+                        }
+                        // the picture was taken a little before it came: still a while longer than that
+                        unsigned need = TURN_CHECK_STILL_MS + TURN_CHECK_VIDEO_LAG_MS;
+                        if (!run) turn_check.reset();
+                        else if (wheels >= need && head >= need && now - tele_at < 500) {
+                            turn_match.f = floor_cal.f;
+                            turn_match.cx = frame_w / 2.0;
+                            turn_match.cy = frame_h / 2.0;
+                            auto feat = [&]() { return turn_match.features(frame); };
+                            auto match = [&](const TurnFeat& a, const TurnFeat& b, double moved, double, double& meas) {
+                                return turn_match.turn(a, b, moved, meas);
+                            };
+                            double corr;
+                            turn_check.on_try = [&](unsigned kt, double mv, double pr, bool ok, double ms, bool ap, double c) {
+                                ride.turn(now, kt, mv, pr, ok, ms, turn_match.last_n, ap, c, th, tp);   // (if recording)
+                            };
+                            bool fixed = turn_check.still(now, th, tx, ty, tp, feat, match, corr);
+                            turn_check.on_try = nullptr;
+                            if (fixed) {
+                                std::lock_guard<std::mutex> lock(av_mutex);
+                                seeker.correct_heading(corr);
+                                if (fabs(corr) >= 1 && seeker.log) {
+                                    char t[200];
+                                    snprintf(t, sizeof(t), "Find Mickey: camera turn check: heading %+.1f degrees (%s %+.0f, %d matches)",
+                                             corr, turn_check.last_moved >= TURN_MATCH_MOTION_CM ? "across a drive, turned" : "turned",
+                                             turn_check.last_turn, turn_match.last_n);
+                                    seeker.log(t);
+                                }
+                            }
+                        }
+                    }
+                    if (ride.on() && pass != ride_obj_pass) {   // every object of each pass: landmarks, for S-SLAM
+                        ride_obj_pass = pass;
+                        std::string boxes;
+                        char b[64];
+                        for (const Detection& d : video_found) {
+                            snprintf(b, sizeof(b), "%s%d:%.3f:%d:%d:%d:%d", boxes.empty() ? "" : ";", d.coco, d.score, d.box.x,
+                                     d.box.y, d.box.width, d.box.height);
+                            boxes += b;
+                        }
+                        bool son = false;
+                        double sh = 0, sx = 0, sy = 0;
+                        {
+                            std::lock_guard<std::mutex> lock(av_mutex);
+                            son = seeker.on();
+                            sh = seeker.heading();
+                            sx = seeker.pos_x();
+                            sy = seeker.pos_y();
+                        }
+                        ride.objects(now, pass, boxes, (int)lround(pan), (int)lround(tilt), son, sh, sx, sy);
                     }
                     if (ride.on() && follow.on && pass != ride_pass) {   // each new detection pass, for analysis
                         ride_pass = pass;

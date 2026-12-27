@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""seek_report.py: Find Mickey's edge cases, from rc_remote3's ride logs (ride_logs/<run>/).
+"""seek_report.py: Find Mickey's edge cases, from rc_remote3's ride logs (~/ROBU_runs/rides/<run>/).
 
 For each run with Find Mickey on it lists how long finding took, and every edge case it can tell
 from the logs (events.csv: the seeker's and the avoider's messages; drive.csv: the wheels and the
 sonar; system.csv: the Pi's power), then sums them up over all the runs given.
 
-    tools/seek_report.py                       every run in ride_logs/ with Find Mickey in it
-    tools/seek_report.py ride_logs/2026...     these runs
+    tools/seek_report.py                       every run in ~/ROBU_runs/rides/ with Find Mickey in it
+    tools/seek_report.py ~/ROBU_runs/rides/2026...     these runs
     tools/seek_report.py -v ...                and each run's timeline of edge cases
 
 Edge cases (the tags it prints):
@@ -36,7 +36,7 @@ import re
 import sys
 from collections import defaultdict
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ride_logs")
+ROOT = os.path.join(os.environ.get("ROBU_RUNS") or os.path.expanduser("~/ROBU_runs"), "rides")
 
 SIGHT = re.compile(r"Find Mickey: (Mickey (\d+) degrees (left|right)(?:, (\d+) cm)?(?: \(moving\))?: turning to it"
                    r"|driving to Mickey(?: \((\d+) cm\))?|Mickey seen)")

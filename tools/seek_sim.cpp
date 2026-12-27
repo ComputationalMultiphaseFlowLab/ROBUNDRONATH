@@ -5,7 +5,7 @@
 // and the camera's frames reach the remote late (as on ROBU) with the Mickey model's boxes made up from what
 // the camera would see.
 //
-// The models are ROBU's own (2026-12-26, ~/ROBU_sims/model: extract_model.py, detect_model.py over the ride
+// The models are ROBU's own (2026-12-26, ~/ROBU_runs/sims/model: extract_model.py, detect_model.py over the ride
 // logs): the wheels' edges/s by PWM on the floor, spins of ~290 degrees a second at PWM 440, Find Mickey's
 // turns ending 9 (left) / 15 (right) degrees past what was asked, telemetry every ~28 ms, Wi-Fi 9 ms median
 // extra (20 ms p90), sonar within 0.5 cm, the Mickey model's hit rate, scores, box shape and jitter by the
@@ -37,6 +37,8 @@
 #define private public   // the simulator reads the seeker's map of looked-at directions, for the animation
 #include "../vision/follow_target.h"
 #include "../main/mickey_seeker.h"
+#include "../vision/turn_check.h"
+static const double TURN_MATCH_MOTION_CM = 15;   // as turn_match.h (which needs OpenCV's features)
 #undef private
 using namespace std;
 
@@ -108,6 +110,10 @@ struct Step { unsigned at; int goal, dir, speed, balance, pan, tilt, coast, flag
 struct Tele { unsigned at, ms, pings, ping_t; double cm; long el, er; int pan, tilt, dir, done, why; };
 
 // ROBU: the plant (wheels, head, sonar) and RCBot3's step handling
+// SIM_ODO_DEBUG=1: the heading error each kind of motion adds (the true turn less what the seeker's
+// odometry makes of the same wheel motion), summed per motion; printed at the end
+double odo_err2[5] = {0}, odo_err_seg = 0; int odo_n[5] = {0}, odo_cls = -1;
+const char* ODO_NAME[5] = {"spin", "coast after a spin", "drive", "coast after a drive", "against a wall"};
 struct Robu {
     double x = 0, y = 0, th = 0;             // cm, rad
     double vl = 0, vr = 0, accl = 0, accr = 0, cam = 90, tilt = 90, cur_pwm = 0;
@@ -231,6 +237,15 @@ struct Robu {
         was_hit = hit; was_doll = doll;
         hit = hit || doll;
         if (!hit) { x = nx; y = ny; travelled += fabs(ds); }
+        {   // the odometry's view of this step (as mickey_seeker.h's odometry())
+            int cls = hit ? 4 : spinning ? 0 : (cur_dir == 1 || cur_dir == 4) ? 2 : (vl || vr) ? (was_spin ? 1 : 3) : -1;
+            double est = AUTO_DEG_PER_EDGE / 2 * (vr - vl) * DT * (cls == 3 ? SEEK_COAST_TURN_SHARE : 1);
+            if (cls != odo_cls) {
+                if (odo_cls >= 0) { odo_err2[odo_cls] += odo_err_seg * odo_err_seg; odo_n[odo_cls]++; }
+                odo_cls = cls; odo_err_seg = 0;
+            }
+            if (cls >= 0) odo_err_seg += dth * 180 / M_PI - est;
+        }
         th += dth;
         body_rate = fabs(dth) / DT * 180 / M_PI;
         accl += fabs(vl * DT); accr += fabs(vr * DT);
@@ -389,6 +404,22 @@ int main(int argc, char** argv) {
     int last_done = -1;
     bool started = false, zoom_pending = false; cv::Rect zoom_roi; unsigned mickey_turn = 0;
     deque<Pose> hist;
+    // the turn check (turn_check.h), as the remote does it with ORB on the pictures: here the true camera
+    // pose, its sideways shift as the spin swings it round (TC_CAM cm ahead of the wheels' axle) against the
+    // wall it looks at, some noise, and a share of failed matches (bare walls, blur). Its own random numbers:
+    // the rest of the run is the same with it off (SIM_TURN_CHECK=0)
+    struct SimFeat { double psi, cx, cy; };
+    TurnCheck<SimFeat> tc;
+    const char* tce = getenv("SIM_TURN_CHECK");
+    bool tc_on = !tce || atoi(tce) != 0;
+    double TC_CAM = getenv("SIM_TC_CAM_CM") ? atof(getenv("SIM_TC_CAM_CM")) : 6,
+           TC_NOISE = getenv("SIM_TC_NOISE") ? atof(getenv("SIM_TC_NOISE")) : 1.0,
+           TC_FAIL = getenv("SIM_TC_FAIL") ? atof(getenv("SIM_TC_FAIL")) : 0.5,
+           TC_FAIL_MOVED = getenv("SIM_TC_FAIL_MOVED") ? atof(getenv("SIM_TC_FAIL_MOVED")) : 0.7,   // 1: no checks across drives
+           TC_NOISE_MOVED = getenv("SIM_TC_NOISE_MOVED") ? atof(getenv("SIM_TC_NOISE_MOVED")) : 2.0;
+    std::mt19937 tc_rng(seed * 104729 + 3);
+    auto tcU = [&]() { return uniform_real_distribution<double>(0, 1)(tc_rng); };
+    auto tcN = [&](double sd) { return normal_distribution<double>(0, sd)(tc_rng); };
     // the record
     struct Rec { double t, x, y, th; int pan, tilt, code, av; bool vis, seen; double sonar, dist; };
     vector<Rec> rec;
@@ -472,6 +503,29 @@ int main(int argc, char** argv) {
             follow.last_hint(v.hint_t, v.hint_pan, v.hint_dist);
             seeker.view(v);
             if (seeker.on() && seeker.owns_head()) { rpan = seeker.pan; rtilt = seeker.tilt; }
+            if (tc_on && seeker.on() && p && seeker.wheels_still_ms(mnow) >= TURN_CHECK_STILL_MS) {
+                bool st = true;   // the body and the head still the last TURN_CHECK_STILL_MS before the picture
+                for (auto& h : hist)
+                    if (h.t <= p->t && h.t + TURN_CHECK_STILL_MS >= p->t && (h.body_rate > 0.5 || h.head_rate > 0.5)) st = false;
+                if (st) {
+                    SimFeat nf{p->th * 180 / M_PI + p->pan - 90, p->x + TC_CAM * cos(p->th), p->y + TC_CAM * sin(p->th)};
+                    auto feat = [&]() { return nf; };
+                    auto match = [&](const SimFeat& a, const SimFeat& b, double moved_cm, double, double& meas) {
+                        bool moved = moved_cm >= TURN_MATCH_MOTION_CM;
+                        double va = b.psi * M_PI / 180, D = ray(b.cx, b.cy, va, false);
+                        if (D < 30 || tcU() < (moved ? TC_FAIL_MOVED : TC_FAIL)) return false;
+                        if (moved) {   // the two views' motion solved: the rotation, with its own noise
+                            meas = remainder(b.psi - a.psi, 360.0) + tcN(TC_NOISE_MOVED);
+                            return true;
+                        }
+                        double lat = -(b.cx - a.cx) * sin(va) + (b.cy - a.cy) * cos(va);   // the camera moved left
+                        meas = remainder(b.psi - a.psi, 360.0) + atan2(lat, D) * 180 / M_PI + tcN(TC_NOISE);
+                        return true;
+                    };
+                    double corr;
+                    if (tc.still(mnow, seeker.heading_, seeker.x_, seeker.y_, p->pan, feat, match, corr)) seeker.correct_heading(corr);
+                }
+            }
             bool conf = v.seen && v.count >= SEEK_CONFIRM;
             double td = hypot(mx - robu.x, my - robu.y);
             if (v.seen && t_first_seen < 0 && vis) t_first_seen = now / 1000.0;
@@ -528,11 +582,11 @@ int main(int argc, char** argv) {
     FILE* o = fopen(argv[3], "w");
     fprintf(o, "{\"scenario\":\"%s\",\"seed\":%d,\"max_s\":%.0f,\"detector_scale\":%.2f,\n", esc(argv[1]).c_str(), seed, T, DET_SCALE);
     fprintf(o, "\"result\":{\"found\":%s,\"t_first_seen\":%.1f,\"t_first_confirm\":%.1f,\"t_arrive\":%.1f,\"arrive_dist_cm\":%.0f,"
-               "\"collisions\":%d,\"doll_touches\":%d,\"false_sightings\":%d,\"travelled_m\":%.1f,\"sim_s\":%.1f,\"detect_rate\":%.3f,\"explore_legs\":%d,\"look_behind\":%d},\n",
+               "\"collisions\":%d,\"doll_touches\":%d,\"false_sightings\":%d,\"travelled_m\":%.1f,\"sim_s\":%.1f,\"detect_rate\":%.3f,\"explore_legs\":%d,\"look_behind\":%d,\"turn_checks\":%d,\"turn_fixes\":%d},\n",
             found_it ? "true" : "false", t_first_seen, t_first_confirm, t_arrive, arrive_true_dist, robu.hits, robu.doll_touches, false_confirms,
             robu.travelled / 100, now / 1000.0, visible_frames ? (double)detected_frames / visible_frames : 0.0,
             (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("exploring") != string::npos; }),
-            (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("look behind") != string::npos; }));
+            (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("look behind") != string::npos; }), tc.tried, tc.fixed);
     fprintf(o, "\"time_in\":{");
     bool first = true;
     for (auto& kv : time_in) { fprintf(o, "%s\"%s\":%.1f", first ? "" : ",", MickeySeeker::text(kv.first), kv.second); first = false; }
@@ -564,6 +618,8 @@ int main(int argc, char** argv) {
     }
     fprintf(o, "]}}\n");
     fclose(o);
+    if (getenv("SIM_ODO_DEBUG"))
+        for (int i = 0; i < 5; i++) fprintf(stderr, "ODO %s %d %.1f\n", ODO_NAME[i], odo_n[i], odo_err2[i]);
     printf("%s seed %d: %s in %.1f s (first sighting %.1f s), %.1f m, collisions %d, false sightings %d, rooms",
            argv[1], seed, found_it ? "FOUND" : "not found", found_it ? t_arrive : now / 1000.0, t_first_confirm, robu.travelled / 100,
            robu.hits, false_confirms);

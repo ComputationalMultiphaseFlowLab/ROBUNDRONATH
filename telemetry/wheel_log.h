@@ -12,7 +12,7 @@
 //   balance, flags: bit 0-1 the straight lock (0 off, 1 on, 2 holding), bit 2 obstacle avoidance
 //   (its balance is in 5% steps; the remote's in 5 PWM steps).
 //
-// One file per remote session: ride_logs/wheels_<date>_<time>.csv, a line per sample:
+// One file per remote session: ~/ROBU_runs/rides/wheels_<date>_<time>.csv, a line per sample:
 //   mac_ms (SDL ticks when the packet came), robu_ms, dir, base, pwm_left, pwm_right,
 //   edges_left, edges_right (since RCBot3 started), balance, lock, auto
 // Encoder edges: 40 a wheel turn, 5.1 mm of travel each; one edge more on one wheel turns ROBU

@@ -1,10 +1,10 @@
-// floor_tune: replay a ride recorded by rc_remote3 (ride_logs/<date_time>/) through the floor
+// floor_tune: replay a ride recorded by rc_remote3 (~/ROBU_runs/rides/<date_time>/) through the floor
 // camera's detector (floor_vision), and measure it against the ultrasonic sensor: in each frame
 // where the head looked level and ahead, the camera's nearest obstacle inside the sensor's beam
 // is compared with the sensor's distance. Results by light level; with --search it tries
 // detector settings and writes the best per light level to floor_model.txt (rc_remote3 loads it).
 //
-//   make FLOOR_TUNE && ./floor_tune.exe ride_logs/20261225_133521 [more rides...] [--search] [--dump dir]
+//   make FLOOR_TUNE && ./floor_tune.exe ~/ROBU_runs/rides/20261225_133521 [more rides...] [--search] [--dump dir]
 //   --dump dir: the 12 worst frames drawn into dir (magenta: the sensor's distance; dots: the
 //   boundary, yellow floor colour, green the foot's edge, orange a detected object, red blocked)
 #include "../vision/floor_vision.h"

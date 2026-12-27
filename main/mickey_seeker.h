@@ -226,6 +226,10 @@ public:
     double heading() const { return heading_; }   // ROBU's encoder heading (degrees, left +; for the ride log)
     double pos_x() const { return x_; }           // ROBU's place on the map (cm, from the encoders)
     double pos_y() const { return y_; }
+    // how long the wheels have been still (ms; for the turn check's still pictures)
+    unsigned wheels_still_ms(unsigned now) const { return now - last_edge_; }
+    // the turn check (turn_check.h): the camera says ROBU's heading is off by -d degrees
+    void correct_heading(double d) { heading_ += d; }
     const ExploreMap& floor_map() const { return map_; }
     // the map as a picture (px x px, BGR): what has been looked at, ROBU, the goal, the doll
     void draw_map(cv::Mat& img, int px, unsigned now) const {
