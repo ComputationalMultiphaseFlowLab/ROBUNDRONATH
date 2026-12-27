@@ -174,8 +174,8 @@ ROBU has no map, no laser scanner and no position fix. It knows only
 \begin{itemize}
   \item what the camera sees;
   \item what the sonar on its head reads;
-  \item which way it has turned, from its wheel encoders (about 4.4$^\circ$ of
-    a spin per encoder edge).
+  \item which way it has turned, from its wheel encoders (about 4.0$^\circ$ of
+    a spin per encoder edge; Section~\ref{sec:sslam}).
 \end{itemize}
 The search is built from those three.
 
@@ -654,7 +654,7 @@ depend on those details.
 
 \paragraph{Running it again.} \texttt{make SEEK\_SIM} builds the simulator.
 The scenarios, measured models, runs and an animated replay are kept outside
-the repo, in \texttt{\textasciitilde/ROBU\_sims} on the Mac:
+the repo, in \texttt{\textasciitilde/ROBU\_runs/sims} on the Mac:
 \begin{itemize}
   \item \texttt{run\_all.sh} runs every flat: the small flats from
     \texttt{scenarios/} into \texttt{runs/}, the larger ones from
@@ -666,6 +666,313 @@ the repo, in \texttt{\textasciitilde/ROBU\_sims} on the Mac:
 \end{itemize}
 One run is
 \texttt{./seek\_sim.exe <scenario.txt> <seed> <out.json> [seconds] [detector scale]}.
+
+\clearpage
+\section{S-SLAM: knowing where ROBU is}
+\label{sec:sslam}
+
+Find Mickey keeps a floor map (\texttt{main/explore\_map.h}): $128\times128$
+cells of 20\,cm, filled in by the sonar and by what the camera has looked
+at, and it drives to \emph{frontiers}, the edges of the floor seen so far
+(the method of Yamauchi \cite{yamauchi1997}). The map is only as good as
+ROBU's idea of where it is. On the floor test of 26 December 2026, ROBU
+went back again and again to parts of the room it had already searched.
+The map had drawn them in the wrong place, so they looked unexplored.
+
+This section describes how ROBU loses its place, the camera turn check
+that now corrects its heading (Step~0, done), and the plan for
+\textbf{S-SLAM}, semantic simultaneous localisation and mapping. With
+S-SLAM, ROBU uses the objects its detector already finds (the sofa, the bed,
+the fridge, chairs) as landmarks to fix its position, and recognises a room
+when it comes back to it.
+
+\subsection{Why ROBU loses its place}
+
+ROBU's place comes from its wheel encoders alone (\emph{odometry}): the
+heading from the difference of the two wheels' edges, the distance from
+their mean. The 2.5\,in (63.5\,mm) tyres sit 6\,in (152\,mm) apart, which
+gives $3.8^\circ$ of a spin per encoder edge of both wheels. Eight spins
+measured from still pictures before and after gave $4.04^\circ$, so the code
+uses $4.0^\circ$. Until then it used $4.4^\circ$, and every turn was counted
+8 to 10\,\% too large.
+
+Even calibrated, odometry drifts, because every motion slips a little
+differently. A simulation that models each slip as measured on ROBU shows
+where the heading error comes from (Table~\ref{tab:odo-errors}). Heading
+matters most: $10^\circ$ off, everything seen 3\,m away lands 50\,cm from
+where it is.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+Motion & per 10 min & error each (rms) & share of the heading error \\
+\midrule
+Spin in place (its own slip, about 5\,\%) & 67 & $3.5^\circ$ & 29\,\% \\
+Coasting after a spin & 64 & $1.2^\circ$ & 4\,\% \\
+Driving (curving a little) & 79 & $1.9^\circ$ & 10\,\% \\
+Coasting after a drive (the wheels coast unequally) & 74 & $3.4^\circ$ & 32\,\% \\
+Wheels turning against a wall & 12 & $7.6^\circ$ & 25\,\% \\
+\bottomrule
+\end{tabular}
+\caption{Where the heading error comes from: 64 simulated searches of 10
+  minutes in the larger flats. The errors add up like a random walk, about
+  $50^\circ$ rms in 10 minutes.}
+\label{tab:odo-errors}
+\end{table}
+
+With the old $4.4^\circ$ per edge, the simulated heading is a median
+$104^\circ$ off after one minute. That is the floor test's ride: the map was
+useless within a minute. With $4.0^\circ$ it is $13^\circ$ off after one
+minute and $26^\circ$ after five (Table~\ref{tab:turn-check}).
+
+\subsection{Step 0: the camera turn check (done)}
+
+\texttt{vision/turn\_check.h} decides; \texttt{vision/turn\_match.h} matches
+the pictures; \texttt{rc\_remote3} runs both on each video frame while Find
+Mickey is on (\texttt{ROBU\_TURN\_CHECK=0} turns it off). The simulator runs
+the same \texttt{turn\_check.h} with a model of the matching.
+
+\begin{itemize}
+  \item \textbf{Keyframes.} When the wheels and the head have been still
+    for 300\,ms (500\,ms on the remote, which sees each picture about
+    200\,ms late), the picture is a \emph{keyframe}. It keeps its ORB
+    features \cite{rublee2011} (1500 a picture, 3.4\,ms on the Mac), ROBU's
+    heading and place, and the way the camera looked (heading $+$ pan $-
+    90^\circ$). At most one keyframe every 400\,ms, the newest 24, none from
+    more than 2\,m away.
+  \item \textbf{After a spin.} A still picture looking within $22^\circ$
+    of a keyframe from before the spin is matched to it. The scene shifts
+    sideways as the camera turns: the shift most features agree on, $dx$,
+    gives the camera's true turn, $\arctan(dx/f)$. Its difference from
+    what the encoders say corrects ROBU's heading.
+  \item \textbf{After a drive} of at least 15\,cm, the scene also shifts
+    with the drive. The two pictures' \emph{essential matrix}
+    \cite{nister2004} (RANSAC on the matched features) gives the
+    rotation and the direction of the motion together. Only a solution with
+    at least 60 inliers and the motion mostly ahead or back counts.
+  \item \textbf{Safeguards.} The winning shift must have at least twice as
+    many features as any other shift (doors or tiles that look alike can
+    otherwise match one door off). A correction over $8^\circ$ is applied
+    only when a second keyframe's match agrees within $3^\circ$: a real
+    slip passes, a wrong match rarely does. Over $25^\circ$ is never
+    applied.
+\end{itemize}
+
+\paragraph{Tested on the recording.} Replayed through the same code on the
+ride of 26 December 2026 (20 minutes, 189 spins), it made 298 corrections
+and found $+111^\circ$ that the encoders had missed, mostly a pull to the
+right. The same pair of pictures matched again agrees to $0.1^\circ$.
+After a spin, the median correction was $0.1^\circ$ with 90\,\% under
+$3.8^\circ$. Across drives, the median was $1.5^\circ$ with 90\,\% under
+$5.5^\circ$. Only 4 corrections exceeded $8^\circ$, each confirmed by two
+keyframes. All of it costs about 5\,ms a still picture.
+
+\paragraph{Tested in simulation.} With 50\,\% of same-spot matches and
+70\,\% of matches across drives failing (bare walls, poor light, as on the
+recording), the heading and the place both stay much closer
+(Table~\ref{tab:turn-check}).
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+& \multicolumn{2}{c}{larger flats (300 runs)} & \multicolumn{2}{c}{small flats and rooms (220)} \\
+& off & on & off & on \\
+\midrule
+Heading error after 1 min (median) & $13^\circ$ & $9^\circ$ & $17^\circ$ & $9^\circ$ \\
+Heading error after 5 min & $26^\circ$ & $15^\circ$ & $27^\circ$ & $16^\circ$ \\
+Place error after 5 min & 118\,cm & 78\,cm & 105\,cm & 74\,cm \\
+Mickey found within 10 min & 183 & 187 & 198 & 204 \\
+\bottomrule
+\end{tabular}
+\caption{The camera turn check in simulation, $4.0^\circ$ per edge in both.}
+\label{tab:turn-check}
+\end{table}
+
+\paragraph{What it cannot do.}
+\begin{itemize}
+  \item It corrects the heading, not the place. The place improves only
+    because the heading does.
+  \item Map cells drawn before a correction stay where they were drawn.
+  \item Keyframes older than 2\,m of travel are dropped, so ROBU does not
+    recognise a room it comes back to, and drift between visits stays.
+\end{itemize}
+S-SLAM is for these.
+
+\subsection{S-SLAM: the idea}
+
+SLAM (simultaneous localisation and mapping) estimates the robot's path and
+a map of landmarks together: seeing a landmark again tells the robot where
+it is, and its pose tells where the landmarks are
+\cite{smith1990,leonard1991,thrun2005}. \emph{Semantic} SLAM uses
+recognised objects as landmarks \cite{salasmoreno2013,bowman2017}. S-SLAM is
+a small version of it for ROBU, built from what ROBU already has: the
+object detector, the sonar, the encoders and the turn check.
+
+\paragraph{Why not run a visual SLAM system.} Systems such as ORB-SLAM
+\cite{murartal2015} track hundreds of features from frame to frame.
+ROBU makes that hard:
+\begin{itemize}
+  \item it spins in place most of the time, and one camera cannot measure
+    depth from a pure rotation;
+  \item its camera is 3.6\,cm off the floor, the rooms are dim, and many
+    walls are bare;
+  \item the head and the body move in turns, never smoothly.
+\end{itemize}
+Tracking would be lost again and again. S-SLAM instead needs only a few
+good observations at each stop.
+
+\paragraph{Landmarks.} Objects from the general detector (YOLOX, COCO
+classes), in three groups:
+\begin{itemize}
+  \item \emph{fixed}: bed, couch, refrigerator, dining table, TV, toilet,
+    sink, oven, potted plant: landmarks;
+  \item \emph{movable}: chair, bench, suitcase: landmarks that may move, so
+    they count less and are dropped when missing;
+  \item \emph{moving or small}: people, pets, bottles, cups, phones, and the
+    Mickey doll itself: never landmarks.
+\end{itemize}
+Each sighting gives a \emph{bearing}: ROBU's heading $+$ pan $- 90^\circ$
+$+\arctan((c_x-u)/f)$, where $u$ is the box's centre. With the turn check
+this is good to a degree or two. It also gives a rough \emph{range}, from
+three sources:
+\begin{itemize}
+  \item where the box meets the floor: good within about 1\,m only, because
+    the camera is so low;
+  \item the box's height against the class's usual size: about $\pm30\,\%$;
+  \item the sonar, when the head points at the object and its reading
+    agrees.
+\end{itemize}
+Bearings from two or more spots fix a landmark well (triangulation), so
+S-SLAM leans on bearings and treats the ranges as weak.
+
+\paragraph{Places.} The turn check's keyframes are kept as \emph{places}
+beyond its 2\,m. Each place gets a bag-of-words summary of its ORB features
+\cite{galvezlopez2012}, so a picture can be recognised as one seen before,
+even after a long time. Matching the two pictures (the essential matrix, as
+in the turn check) then gives the rotation between the two poses and the
+direction from one to the other. Places help in rooms with few objects.
+
+\paragraph{The estimate: a pose graph.} S-SLAM solves for ROBU's poses and
+the landmarks' places together \cite{lu1997,grisetti2010}:
+\begin{itemize}
+  \item \emph{nodes}: ROBU's pose ($x, y$, heading) at each stop where it
+    looks round, and each landmark's place ($x, y$);
+  \item \emph{edges between poses}: odometry, with an uncertainty from the
+    measured slips (Table~\ref{tab:odo-errors}), and the turn check's
+    corrections;
+  \item \emph{edges to landmarks}: each sighting's bearing and range, with
+    their uncertainties;
+  \item \emph{loop closures}: a place recognised again.
+\end{itemize}
+Least squares (Gauss--Newton with a robust Huber cost) finds the poses and
+landmarks that fit all edges best. The graph stays small, a few hundred
+poses and tens of landmarks in 20 minutes, so it can be solved in full each
+time a loop closes, in a worker thread on the Mac.
+
+\paragraph{Matching sightings to landmarks.} A sighting matches a landmark
+of the same class whose predicted bearing and range are close, measured
+against their uncertainty (a Mahalanobis gate). It matches only when no
+other landmark comes close, and two chairs that cannot be told apart are
+left unmatched \cite{neira2001}. A new landmark is added after sightings
+from two spots agree on its place. A landmark repeatedly not seen where it
+should be loses weight and is dropped: someone moved the chair.
+
+\paragraph{The map, redrawn.} The floor map keeps each sonar reading and
+each view with the pose node it was taken from. When the graph moves poses
+(after a loop closure), the map is redrawn from the moved poses, so walls
+are drawn once instead of smeared. The 120\,s expiry of sonar evidence,
+there now because of drift, can then be lengthened. The remote shows the
+landmarks on the map with their class, and ROBU's uncertainty as an
+ellipse.
+
+\paragraph{False Mickeys remembered.} The detector sometimes takes something
+else for the doll: on the floor test of 26 December 2026, a red plastic stool,
+a red object by the shrine, and the air purifier's grille; on the one before, the
+vacuum cleaner. Each time ROBU turned to it, found nothing, and could do the
+same again minutes later. Within a session, S-SLAM remembers them:
+\begin{itemize}
+  \item \emph{Declared false}: ROBU has looked straight at the candidate's
+    place, from closer than where it first saw it, for about a second with
+    the head and body still, and no sure detection came.
+  \item \emph{Remembered}: its place on the map (from its bearing and
+    distance), its size in cm, its box's shape, a colour histogram of the
+    box (hue and saturation, which change less with the light than
+    brightness) and its detector score.
+  \item \emph{Used}: a later detection near that place (within the
+    place's uncertainty) that also matches the size and colour is ignored
+    for Find Mickey, or needs a much higher score. A close, sure detection
+    always counts, so the real doll set down beside a false one is still
+    found.
+  \item \emph{Session only}: forgotten when Find Mickey stops.
+\end{itemize}
+A false Mickey is one more landmark of S-SLAM's map, with the class ``not
+Mickey''. It needs only a good pose, so it can come before the rest of
+S-SLAM, with the turn check alone (phase P1b).
+
+\subsection{Plan}
+
+Each phase is tested before the next starts
+(Table~\ref{tab:sslam-plan}).
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{p{0.6cm}p{4.6cm}p{5.6cm}p{4.6cm}}
+\toprule
+& What & Tested how & Done when \\
+\midrule
+P0 & Recording: every detection to \texttt{objects.csv} (done), floor rides
+  with the turn check on & Floor test in the larger room and the next
+  & Rides recorded with objects, poses, turn check corrections \\
+P1 & Landmark sightings offline: \texttt{tools/sslam\_replay.cpp} over the
+  recordings & Bearing consistency across spins (the turn check gives the
+  turn); range against the sonar; fixed objects seen a minute
+  & At least one fixed landmark at most stops; range within 25\,\% inside
+  2\,m \\
+P1b & False Mickeys remembered (above): \texttt{vision/false\_mickey.h},
+  used by Follow Mickey in Find Mickey & Offline on the recordings: wasted
+  turns to false Mickeys saved; the real doll never ignored. Simulator with
+  false boxes on fixed objects & Repeated turns to a false Mickey gone in
+  the replays; no fewer finds \\
+P2 & The pose graph and its solver: \texttt{vision/sslam.h}; places with
+  bag-of-words & Replay of the recordings: loop-closure residuals; walls in
+  the redrawn map drawn once & The replayed maps sharp; closing a loop
+  moves the pose by the drift and no more \\
+P3 & The simulator: furniture with classes in the flats; a detector model
+  (detection rate with distance, $1^\circ$ bearing noise, size error,
+  confused classes, false boxes, moved chairs); a place-recognition model
+  & 300 + 220 runs as before: pose error at 5 and 10 min; time spent going
+  back to floor seen in the last 5 min; Mickey found; collisions
+  & Median place error under 30\,cm at 10 min; going back halved; no fewer
+  finds \\
+P4 & In the remote: Find Mickey takes its pose from S-SLAM; the map redrawn;
+  landmarks and the ellipse shown; the graph in the ride log & Simulator
+  again with the remote's code; CPU time & Under 5\,ms a frame on average on
+  the main loop, solving in a worker \\
+P5 & Floor tests & Two rooms and the hall. Tape crosses on the floor at
+  measured places: ROBU starts on one and is driven back onto it; a phone
+  films from the doorway & Place error at the crosses under 30\,cm after
+  10 min; the map matches the rooms \\
+\bottomrule
+\end{tabular}
+\caption{The S-SLAM plan.}
+\label{tab:sslam-plan}
+\end{table}
+
+\paragraph{Risks.}
+\begin{itemize}
+  \item \emph{Few objects}, as in a bare hall: places and the sonar carry
+    the map there.
+  \item \emph{Poor light}: the detector sees less, so fewer landmarks.
+  \item \emph{Objects alike}, such as two identical chairs: left unmatched
+    rather than matched wrongly.
+  \item \emph{A wrong loop closure} would bend the whole map. Each needs
+    two independent confirmations, and the robust cost limits the harm.
+  \item \emph{People and moved furniture}: never landmarks, or dropped when
+    missing.
+  \item \emph{CPU time}: small graphs, solved in a worker thread.
+\end{itemize}
 
 \clearpage
 \begin{thebibliography}{99}
@@ -708,6 +1015,42 @@ One run is
 \bibitem{choset2001} H.~Choset, ``Coverage for robotics: A survey of recent
   results,'' \emph{Annals of Mathematics and Artificial Intelligence}, 31,
   2001.
+\bibitem{smith1990} R.~Smith, M.~Self and P.~Cheeseman, ``Estimating
+  uncertain spatial relationships in robotics,'' in \emph{Autonomous Robot
+  Vehicles}, Springer, pp.~167--193, 1990.
+\bibitem{leonard1991} J.~J. Leonard and H.~F. Durrant-Whyte, ``Simultaneous
+  map building and localization for an autonomous mobile robot,'' in
+  \emph{Proc.\ IEEE/RSJ IROS}, pp.~1442--1447, 1991.
+\bibitem{thrun2005} S.~Thrun, W.~Burgard and D.~Fox, \emph{Probabilistic
+  Robotics}. MIT Press, 2005.
+\bibitem{lu1997} F.~Lu and E.~Milios, ``Globally consistent range scan
+  alignment for environment mapping,'' \emph{Autonomous Robots}, 4(4),
+  pp.~333--349, 1997.
+\bibitem{grisetti2010} G.~Grisetti, R.~K\"ummerle, C.~Stachniss and
+  W.~Burgard, ``A tutorial on graph-based SLAM,'' \emph{IEEE Intelligent
+  Transportation Systems Magazine}, 2(4), pp.~31--43, 2010.
+\bibitem{salasmoreno2013} R.~F. Salas-Moreno, R.~A. Newcombe, H.~Strasdat,
+  P.~H.~J. Kelly and A.~J. Davison, ``SLAM++: Simultaneous localisation and
+  mapping at the level of objects,'' in \emph{Proc.\ IEEE CVPR},
+  pp.~1352--1359, 2013.
+\bibitem{bowman2017} S.~L. Bowman, N.~Atanasov, K.~Daniilidis and
+  G.~J. Pappas, ``Probabilistic data association for semantic SLAM,'' in
+  \emph{Proc.\ IEEE ICRA}, pp.~1722--1729, 2017.
+\bibitem{neira2001} J.~Neira and J.~D. Tard\'os, ``Data association in
+  stochastic mapping using the joint compatibility test,'' \emph{IEEE
+  Transactions on Robotics and Automation}, 17(6), pp.~890--897, 2001.
+\bibitem{rublee2011} E.~Rublee, V.~Rabaud, K.~Konolige and G.~Bradski,
+  ``ORB: An efficient alternative to SIFT or SURF,'' in \emph{Proc.\ IEEE
+  ICCV}, pp.~2564--2571, 2011.
+\bibitem{nister2004} D.~Nist\'er, ``An efficient solution to the five-point
+  relative pose problem,'' \emph{IEEE Transactions on Pattern Analysis and
+  Machine Intelligence}, 26(6), pp.~756--770, 2004.
+\bibitem{murartal2015} R.~Mur-Artal, J.~M.~M. Montiel and J.~D. Tard\'os,
+  ``ORB-SLAM: A versatile and accurate monocular SLAM system,'' \emph{IEEE
+  Transactions on Robotics}, 31(5), pp.~1147--1163, 2015.
+\bibitem{galvezlopez2012} D.~G\'alvez-L\'opez and J.~D. Tard\'os, ``Bags of
+  binary words for fast place recognition in image sequences,'' \emph{IEEE
+  Transactions on Robotics}, 28(5), pp.~1188--1197, 2012.
 \end{thebibliography}
 
 \end{document}
