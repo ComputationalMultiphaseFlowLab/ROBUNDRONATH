@@ -26,6 +26,9 @@ static const int SPEED_STEP = 25, SPEED_MIN = 270, SPEED_MAX = 500;   // as WHEE
 static const double GUARD_WARN_CM = 60, GUARD_RED_CM = 30, GUARD_SLOW_CM = 80, GUARD_STOP_CM = 18;
 static const unsigned GUARD_STOP_MS = 150, GUARD_FLOOR_FRESH_MS = 400;
 static const double GUARD_HALF_CM = 12;   // the floor camera: across ROBU's width (half, and some)
+// a spoken move ends after this long; a spoken "look" turns the camera this far
+static const Uint32 VOICE_DRIVE_MS = 1000, VOICE_TURN_MS = 400;
+static const double VOICE_PAN_DEG = 30, VOICE_TILT_DEG = 15;
 static const int GEAR_PWM[7] = {0, 380, 410, 440, 460, 480, 500};   // keys 1-6
 static const int MAX_BALANCE = 40;          // as WHEEL_BALANCE_MAX in motor.h on ROBU
 static const int BALANCE_POINTS = 5;         // as WHEEL_BALANCE_POINTS: +5 PWM per press

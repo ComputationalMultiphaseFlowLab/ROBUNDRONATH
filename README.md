@@ -51,6 +51,19 @@ chenxiaoqino/udp-image-streaming). It is built on open-source libraries such as
 [OpenCV](http://opencv.org/); please refer to their original licenses (GPL/BSD). That streaming
 code was published under the MIT License.
 
+## Voice control
+
+Needs macOS 26. In the remote, press `t` (or the gamepad's left stick twice) and speak: "forward", "find Mickey", "stop". The Mac understands the speech itself: no sound is sent to a server or saved. The first time, macOS asks to allow the microphone for the app the remote runs in (Terminal, VS Code).
+
+- Moves: "forward", "back" (1 s), "left", "right" (a short turn), "faster", "slower"
+- On, or with "off" at the end: "find Mickey", "follow Mickey", "avoid obstacles"; "camera on", "camera off"
+- Camera: "look left", "look right", "look up", "look down", "centre"
+- Say a command by itself, not inside a sentence; "Robu" in front is optional. With voice control on, a word such as "right" or "back" said alone to someone in the room also moves ROBU: turn it off when you talk to others.
+- Spoken moves use the straight lock (on at start), and slow down and stop for things ahead.
+- "stop" counts anywhere. It usually takes 1 to 2 seconds, sometimes longer, so keep the keys or the gamepad within reach. If a command does nothing, say it again: one understood too late is not carried out.
+
+On the iPad app, hold "Hold to talk" and say the same. `ROBU_VOICE_LANG=en_US` changes the accent it expects (the default is this Mac's region).
+
 ## iPad app
 
 The remote's controls, panel and video on an iPad, as a web app that `rc_remote3` serves over the local network (nothing goes to a remote server; the Mac does all the computing). Needs `brew install boost openssl@3` when building.

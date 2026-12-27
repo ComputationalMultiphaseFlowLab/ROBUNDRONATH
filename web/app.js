@@ -223,7 +223,9 @@ function show() {
   [...$('overlays').children].forEach((b, i) => b.classList.toggle('on', i === S.overlay));
   text('balance', S.balance === 0 ? 'Equal' : (S.balance > 0 ? 'Left +' : 'Right +') + Math.abs(S.balance));
   text('head', `Pan ${S.pan}°, tilt ${S.tilt}°`);
-  if (micOn) text('micsay', S.mic > -99 ? `The Mac hears you: ${Math.round(S.mic)} dB` : 'The Mac hears nothing yet');
+  if (S.voice === 'error') { if (micOn) text('micsay', 'No voice control on the Mac: see its terminal'); }
+  else if (S.heardn > heardUpTo) { text('micsay', S.heard); }
+  else if (micOn) text('micsay', S.mic > -99 ? 'Listening' : 'The Mac hears nothing yet');
   if ($('app').dataset.panel === '2') stats();
 }
 function stats() {
@@ -254,12 +256,13 @@ function stats() {
   }));
 }
 
-// ---- the microphone trial (for voice control later): while held, the sound goes to the Mac, which only
-// measures how loud it is ----
-let micOn = false, stream = null, audio = null;
+// ---- voice control: while "Hold to talk" is held, the sound goes to the Mac, which understands it
+// (nothing is kept, and nothing leaves the local network) ----
+let heardUpTo = 1e9, micOn = false, stream = null, audio = null;
 async function micStart() {
   if (micOn || !joined) return;
   micOn = true;
+  heardUpTo = S && S.heardn || 0;
   text('micsay', 'Starting the microphone');
   try {
     if (!navigator.mediaDevices) throw new Error('no microphone on this page');
@@ -270,19 +273,25 @@ async function micStart() {
     await a.audioWorklet.addModule('/mic.js');
     if (!micOn || audio !== a) return;
     const node = new AudioWorkletNode(a, 'mic');
-    node.port.onmessage = e => { if (micOn && joined && ws && ws.readyState === 1) ws.send(e.data); };
+    node.port.onmessage = e => { if (!micOn || !joined || !ws || ws.readyState !== 1) return;
+      const b = new Uint8Array(8 + e.data.byteLength);   // the time first: late sound is thrown away
+      new DataView(b.buffer).setFloat64(0, performance.now(), true);
+      b.set(new Uint8Array(e.data), 8);
+      ws.send(b);
+    };
     a.createMediaStreamSource(st).connect(node).connect(a.destination);
     await a.resume();
   } catch (e) { micOff(); text('micsay', 'No microphone: ' + (e.name === 'NotAllowedError' ? 'not allowed. Hold again and allow it.' : e.message)); }
 }
 function micOff() {
   micOn = false;
+  $('mic').classList.remove('held');
   if (stream) stream.getTracks().forEach(t => t.stop());
   if (audio) audio.close().catch(() => {});
   stream = audio = null;
 }
-$('mic').addEventListener('pointerdown', e => { e.preventDefault(); try { $('mic').setPointerCapture(e.pointerId); } catch {} micStart(); });
-for (const t of ['pointerup', 'pointercancel']) $('mic').addEventListener(t, () => { if (micOn) { micOff(); text('micsay', 'Microphone off'); } });
+$('mic').addEventListener('pointerdown', e => { e.preventDefault(); $('mic').classList.add('held'); try { $('mic').setPointerCapture(e.pointerId); } catch {} micStart(); });
+for (const t of ['pointerup', 'pointercancel']) $('mic').addEventListener(t, () => { if (micOn) { micOff(); text('micsay', ''); } });
 
 cover('Connecting to the Mac', '');
 connect();

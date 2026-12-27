@@ -28,6 +28,12 @@ IPAD_LIBS = -L$(SSL_DIR)/lib -lssl -lcrypto
 IPAD_OBJ = build/web_remote.o
 endif
 
+# rc_remote3's voice control: the listener (macOS 26's on-device speech recogniser). Where it cannot be
+# built the remote works without it
+ifeq ($(UNAME_S),Darwin)
+VOICE_EXE = voice_listen.exe
+endif
+
 # Sources: motor/ (motor driver: GPIO, motors, encoders, camera servos), sensors/ (ultrasonic
 # distance), vision/ (detection,
 # floor and ball finding, models), connectivity/ (video streaming and sockets), main/ (RCBot3,
@@ -50,10 +56,15 @@ RCBOT3: main/RCBot3.cpp build/gpio_pin.o build/motor.o $(ROBOT_HEADERS) motor/wh
 	g++ -O2 build/gpio_pin.o build/motor.o -I/usr/include/python3.7/ main/RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
-REMOTE: main/rc_remote3.cpp $(VIDEO_OBJS) $(IPAD_OBJ) connectivity/web_remote.h build/floor_vision.o vision/floor_vision.h vision/follow_target.h vision/detection_worker.h \
+REMOTE: main/rc_remote3.cpp $(VOICE_EXE) main/voice_input.h main/voice_commands.h $(VIDEO_OBJS) $(IPAD_OBJ) connectivity/web_remote.h build/floor_vision.o vision/floor_vision.h vision/follow_target.h vision/detection_worker.h \
         connectivity/robu_link.h telemetry/ride_log.h telemetry/wheel_log.h telemetry/robu_status.h main/avoider.h main/mickey_seeker.h \
         main/remote_config.h main/remote_input.h main/remote_canvas.h main/remote_panels.h vision/turn_check.h vision/turn_match.h
 	$(CXX) -std=c++17 -O2 -Wall $(IPAD_FLAGS) main/rc_remote3.cpp $(VIDEO_OBJS) $(IPAD_OBJ) build/floor_vision.o $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) $(IPAD_LIBS) -o rc_remote3.exe
+voice_listen.exe: tools/voice_listen.swift
+	@swiftc -O -parse-as-library -target arm64-apple-macos26.0 tools/voice_listen.swift -o $@ || echo "voice_listen.exe not built (it needs macOS 26 and its command line tools): no voice control"
+# the voice commands' tests (anywhere)
+VOICE_TEST: tools/voice_test.cpp main/voice_commands.h
+	$(CXX) -std=c++17 -O2 -Wall tools/voice_test.cpp -o voice_test.exe
 # tests on the Mac: replay recorded rides through the floor camera (~/ROBU_runs/rides/<ride> [--search] [--dump dir]),
 # and obstacle avoidance against a simulated ROBU and room
 FLOOR_TUNE: tools/floor_tune.cpp build/floor_vision.o vision/floor_vision.h build/yolox_detector.o

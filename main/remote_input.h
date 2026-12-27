@@ -23,7 +23,7 @@ static const double DRIVE_SWITCH = 1.3;      // a stick on a diagonal keeps its 
                                              // other axis is this much larger (no flicker)
 static const double CAMERA_EXPO = 2.0;       // camera speed ~ push^2
 static const Uint32 DPAD_REPEAT_DELAY_MS = 400, DPAD_REPEAT_MS = 100;
-static const Uint32 DOUBLE_PRESS_MS = 400;      // right stick: a second click within this toggles the straight lock
+static const Uint32 DOUBLE_PRESS_MS = 400;      // a stick's second click within this: right the straight lock, left the voice control
 
 // One gamepad, opened when it is plugged in (also when it already was at start)
 struct Gamepad {

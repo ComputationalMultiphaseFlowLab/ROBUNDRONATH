@@ -18,6 +18,7 @@
 
 #include <opencv2/core.hpp>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -80,7 +81,8 @@ public:
     void state(const std::string& json);     // for the iPad; the newest one is kept for the next iPad
     bool wants_frame() const;                // the iPad has shown the frames before
     void frame(const cv::Mat& bgr);
-    double mic_level() const;                // the microphone trial: loudness, dB below full scale (-99: no sound)
+    double mic_level() const;                // its microphone: loudness, dB below full scale (-99: no sound)
+    std::vector<int16_t> sound();            // its microphone's sound since the last call (16 kHz mono), for voice control
 
     struct Impl;
 
@@ -102,6 +104,7 @@ public:
     bool wants_frame() const { return false; }
     void frame(const cv::Mat&) {}
     double mic_level() const { return -99; }
+    std::vector<int16_t> sound() { return {}; }
 };
 #endif
 

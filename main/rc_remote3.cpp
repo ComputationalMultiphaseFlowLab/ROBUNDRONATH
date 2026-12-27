@@ -43,6 +43,13 @@
 //   f                  floor camera on / off: where the floor ends in each frame (floor_vision.h),
 //                      learnt against the ultrasonic sensor; once calibrated its distances go to
 //                      ROBU for obstacle avoidance (calibration kept in floor_cam.txt)
+//   t                  voice control on / off (off at start, unless ROBU_VOICE=1): this Mac's microphone, understood on this
+//                      Mac (voice_listen.exe): no sound is sent anywhere or saved. "stop" (or "halt") at any
+//                      time; the rest as a sentence of its own: "forward / back" (1 s), "left / right" (a short
+//                      turn), "faster / slower", "find Mickey", "follow Mickey", "avoid obstacles", "camera on"
+//                      (each also with "off"), "look left / right / up / down", "centre". Not an emergency stop:
+//                      it takes about a second. A key or a stick ends a spoken move at once, and one ahead
+//                      slows down for things ahead and stops 30 cm from them
 //   F1, twice within 3 s   restart ROBU: RCBot3 quits (motors stop), ROBU's Pi reboots,
 //                      and the remote waits for it and starts RCBot3 again
 //   F2, twice within 3 s   shut ROBU down: RCBot3 quits, ROBU's Pi powers off (then its
@@ -57,13 +64,15 @@
 //                      The speed rises with the push, from 300 (the slowest the motors turn)
 //                      to the set speed at full push, slowly at first (speed ~ push^2.5) so
 //                      the first part of the travel gives fine control
-//   left stick         camera pan and tilt, faster the further it is pushed; click it to centre
+//   left stick         camera pan and tilt, faster the further it is pushed; click it to centre,
+//                      double press: voice control on / off, as t
 //   D-pad up / down    set speed +/-25 (hold to repeat)
 //   D-pad left / right wheel balance, as the left / right arrows (hold to repeat)
 //   X                  the panel's three steps, as x
 //   right stick click  reset wheel balance (and the wheel speed bars' scale), as q;
 //                      double press: straight lock on / off (ROBU holds its heading on the
-//                      encoders driving straight ahead or back, wheel_lock.h), as g
+//                      encoders driving straight ahead or back, wheel_lock.h), as g. On at start; the
+//                      voice control switches it on again
 //   Y / B              yes / no to the start questions; in the window Y turns the camera
 //                      on / off and B changes the overlays, as v
 //   Back               stop ROBU and quit RCBot3, as Esc
@@ -98,6 +107,7 @@
 //   remote serves it at https://<this Mac>.local:8443 (ROBU_IPAD=0: not). The Mac's keys and gamepad
 //   win over the iPad's sticks. ROBU stops when the iPad is silent for 0.3 s; Find Mickey and obstacle
 //   avoidance started on the iPad end when it is gone for 1.5 s, or at once when the app is closed.
+//   Its "Hold to talk" button: the voice control above, with the iPad's microphone.
 //
 // Wheel speeds, live (10 times a second) from ROBU's wheel encoders, in get_speed()'s
 // units; the bars' full scale grows to the fastest speed seen. With the camera on they are
@@ -168,6 +178,7 @@
 #include "../vision/turn_match.h"
 #include "remote_config.h"
 #include "remote_input.h"
+#include "voice_input.h"
 #include "remote_canvas.h"
 #include "remote_panels.h"
 #include <deque>
@@ -396,9 +407,10 @@ int main(int argc, char** argv) {
     printf("  up/down speed +/-25, 1-6 speed gears, left/right wheel balance, q reset balance\n");
     printf("  hold i k j l to move the camera, space centre,\n  c camera on/off, v overlays (objects / floor edges / both / none), f floor camera on/off\n");
     printf("  r ride recording on/off (saved on this computer, in %s)\n", rides_dir().c_str());
+    printf("  t voice control on/off (this Mac's microphone): \"forward\", \"find Mickey\", \"stop\"\n");
     printf("  x panel (essentials, + system info, hidden), h help (or click Help), o obstacle avoidance on/off, n Find Mickey on/off\n");
     printf("Gamepad (works with the window in the background too):\n");
-    printf("  right stick drive (push further = faster, up to the set speed),\n  left stick camera (click: centre)\n");
+    printf("  right stick drive (push further = faster, up to the set speed),\n  left stick camera (click: centre, double press: voice control)\n");
     printf("  D-pad up/down speed +/-25, D-pad left/right wheel balance,\n  right stick click reset balance (double press: straight lock), X panel (essentials, + system info, hidden),\n  Y camera on/off, B overlays, Back = Esc,\n  LB Follow Mickey on/off, LT (key n) Find Mickey on/off (ROBU drives to the doll),\n  RB floor camera on/off, RT (key o) obstacle avoidance on/off\n");
     printf("F1 or gamepad Start: restart ROBU (its programs closed, reboot, then reconnect)\n");
     printf("F1 or Start twice, or F2 twice: close ROBU's programs, shut ROBU down, close the remote\n");
@@ -445,7 +457,8 @@ int main(int argc, char** argv) {
     bool follow_before_seek = false;            // Follow Mickey was on when Find Mickey started
     unsigned seek_search_seen = 0;              // the seeker's last search request carried out
     unsigned seek_reject_seen = 0;              // ... and its last "set it aside"
-    bool wheel_lock = false, sent_lock = false;  // straight lock asked for (right stick double press, g)
+    bool wheel_lock = true, sent_lock = false;   // straight lock asked for: on at start (right stick double press, g)
+    Uint32 lstick_last = 0;                     // the last left stick click (double press)
     Uint32 rstick_last = 0;                     // the last right stick click (double press)
     int robu_lock = 0;                          // RCBot3's lock: 0 off, 1 on, 2 holding a straight drive
     double robu_lock_edges = 0;                 // how far off it is (edges, + right wheel behind)
@@ -465,6 +478,14 @@ int main(int argc, char** argv) {
     bool running = true, quit_robu = false;
     Uint32 web_state_at = 0;                  // the iPad was last told the state
     bool web_mode = false;                    // the iPad started Find Mickey or obstacle avoidance
+    // voice control (voice_input.h): the Mac's microphone (key t), and the iPad's while its button is held
+    VoiceInput voice_mac, voice_pad;
+    const std::string voice_exe = dir + "/voice_listen.exe";
+    bool voice_told = false;                  // "listening" was printed
+    Uint32 voice_mac_at = 0;                  // when it began to listen
+    int voice_dir = 0;                        // a spoken move: its direction, 0 none
+    Uint32 voice_until = 0;                   // ... and its end
+    bool voice_ipad = false;                  // ... spoken into the iPad
     SDL_Texture* web_tex = nullptr;           // the video with its overlays, for the iPad
     // test run: ROBU_AUTO_TEST=<seconds> turns the camera on, starts obstacle avoidance once the
     // floor camera has had 8 s to learn the floor, and after that many seconds goes back to
@@ -819,8 +840,8 @@ int main(int argc, char** argv) {
         if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) balance = std::max(-MAX_BALANCE, balance - 1);
     };
 
-    // a button on the iPad. The switches say which way ("seek 1"), so a repeated one does no harm
-    auto web_command = [&](const std::string& c) {
+    // a button on the iPad, or a spoken command (who: iPad, voice). The switches say which way ("seek 1"), so a repeated one does no harm
+    auto web_command = [&](const std::string& c, const char* who) {
         char name[16] = "";
         int v = 0;
         int got = sscanf(c.c_str(), "%15s %d", name, &v);
@@ -828,12 +849,13 @@ int main(int argc, char** argv) {
         bool want = v != 0;
         if (is("stop", 0)) {   // everything that makes ROBU drive
             held.clear();
-            if (seek_req) toggle_seek("iPad");
-            if (auto_req) toggle_auto("iPad");
+            voice_dir = 0;
+            if (seek_req) toggle_seek(who);
+            if (auto_req) toggle_auto(who);
         }
-        else if (is("follow", 1)) { if (want != follow.on) toggle_follow("iPad"); }
-        else if (is("seek", 1)) { if (want != seek_req) toggle_seek("iPad"); }
-        else if (is("auto", 1)) { if (want != auto_req) toggle_auto("iPad"); }
+        else if (is("follow", 1)) { if (want != follow.on) toggle_follow(who); }
+        else if (is("seek", 1)) { if (want != seek_req) toggle_seek(who); }
+        else if (is("auto", 1)) { if (want != auto_req) toggle_auto(who); }
         else if (is("floor", 1)) { if (want != floor_on) toggle_floor(); }
         else if (is("record", 1)) { if (want != ride.on()) toggle_recording(); }
         else if (is("camera", 1)) { if (want && !camera) camera_on(); else if (!want) camera_off(); }
@@ -862,6 +884,60 @@ int main(int argc, char** argv) {
         else if (is("quit", 0)) { quit_robu = true; running = false; }
     };
 
+    // voice control and spoken moves drive with the straight lock: switched on again if it was off
+    auto lock_for_voice = [&] {
+        if (wheel_lock) return;
+        wheel_lock = true;
+        balance = 0;   // as g: the balance would steer the lock
+        printf("Straight lock on (voice control)\n");
+    };
+    // a spoken command (voice_commands.h), from the Mac's microphone or the iPad's. The moves are timed; the
+    // rest goes where the iPad's buttons go
+    auto voice_command = [&](const std::string& said, bool ipad) {
+        Uint32 t = SDL_GetTicks();
+        const char* no = nullptr;
+        bool late = said.compare(0, 5, "late ") == 0;   // it was spoken seconds ago
+        const std::string c = late ? said.substr(5) : said;
+        int d = c == "forward" ? 1 : c == "left" ? 2 : c == "right" ? 3 : c == "back" ? 4 : 0;
+        if (late) no = "understood too late: say it again";
+        else if (restarting || robu_off) no = "ROBU is off or restarting";
+        else if (d) {
+            if (seek_req || auto_req || robu_auto) no = "ROBU drives by itself: say stop first";
+            else if (!last_telemetry || t - last_telemetry > LINK_TIMEOUT_MS) no = "no reply from ROBU";
+            else if (!held.empty() || stick_dir) no = "the keys or a stick are driving";
+            else {
+                lock_for_voice();
+                voice_dir = d;
+                voice_until = t + (d == 1 || d == 4 ? VOICE_DRIVE_MS : VOICE_TURN_MS);
+                voice_ipad = ipad;
+            }
+        } else if (c.compare(0, 5, "look ") == 0) {
+            if (c == "look left") pan = std::min(180.0, pan + VOICE_PAN_DEG);   // larger pan = ROBU's left
+            if (c == "look right") pan = std::max(0.0, pan - VOICE_PAN_DEG);
+            if (c == "look up") tilt = std::max(0.0, tilt - VOICE_TILT_DEG);
+            if (c == "look down") tilt = std::min(CAMERA_TILT_DOWN_MAX, tilt + VOICE_TILT_DEG);
+            follow.manual(t);
+        } else web_command(c, ipad ? "iPad" : "voice");
+        printf("Voice%s: %s%s%s\n", ipad ? " (iPad)" : "", c.c_str(), no ? ": not done, " : "", no ? no : "");
+        fflush(stdout);
+        ride.event(t, "voice: %s%s", c.c_str(), no ? " (not done)" : "");
+    };
+    auto toggle_voice = [&] {
+        if (voice_mac.on()) {
+            voice_mac.stop();
+            voice_dir = 0;
+            printf("Voice control off\n");
+        } else if (voice_mac.start(voice_exe, true)) {
+            voice_told = false;
+            lock_for_voice();
+            printf("Voice control: starting (macOS may ask to allow the microphone)\n");
+        } else printf("Voice control: %s\n", voice_mac.error().c_str());
+        fflush(stdout);
+    };
+
+    const char* voice_env = getenv("ROBU_VOICE");   // ROBU_VOICE=1: voice control on from the start
+    if (voice_env && *voice_env && strcmp(voice_env, "0") != 0) toggle_voice();
+
     while (running) {
         SDL_Event e;
         // sleep until an event arrives: at most 4 ms while something moves (camera motion,
@@ -888,7 +964,16 @@ int main(int argc, char** argv) {
                         fflush(stdout);
                     } else rstick_last = t;
                 }
-                else if (b == SDL_CONTROLLER_BUTTON_LEFTSTICK) { pan = 90; tilt = 90; follow.manual(SDL_GetTicks()); }
+                else if (b == SDL_CONTROLLER_BUTTON_LEFTSTICK) {
+                    Uint32 t = SDL_GetTicks();   // a click centres the camera; a second one soon after toggles the voice control
+                    pan = 90;
+                    tilt = 90;
+                    follow.manual(t);
+                    if (lstick_last && t - lstick_last <= DOUBLE_PRESS_MS) {
+                        lstick_last = 0;
+                        toggle_voice();
+                    } else lstick_last = t;
+                }
                 else if (b == SDL_CONTROLLER_BUTTON_Y) { if (camera) camera_off(); else camera_on(); }
                 else if (b == SDL_CONTROLLER_BUTTON_B) press_b();
                 else if (b == SDL_CONTROLLER_BUTTON_BACK) { quit_robu = true; running = false; }
@@ -952,6 +1037,7 @@ int main(int argc, char** argv) {
                 else if (k == SDLK_x) cycle_panel();
                 else if (k == SDLK_o && !repeat) toggle_auto("o");
                 else if (k == SDLK_f && !repeat) toggle_floor();
+                else if (k == SDLK_t && !repeat) toggle_voice();
                 else if (k == SDLK_r && !repeat) toggle_recording();
                 else if (k == SDLK_n && !repeat) toggle_seek("n");
                 else if (k == SDLK_F1 && !repeat) press_start();
@@ -962,7 +1048,7 @@ int main(int argc, char** argv) {
             }
             have = SDL_PollEvent(&e);
         }
-        for (const std::string& c : web.commands()) web_command(c);
+        for (const std::string& c : web.commands()) web_command(c, "iPad");
         WebInput wi = web.input();   // the iPad's sticks: zero once it is silent
         if (web_mode && web.silent_ms() > WEB_MODE_LOST_MS) {   // nobody watching what it started
             printf("The iPad is gone:\n");
@@ -970,6 +1056,29 @@ int main(int argc, char** argv) {
             if (auto_req) toggle_auto("iPad gone");
         }
         Uint32 now = SDL_GetTicks();
+        // voice control
+        for (const std::string& c : voice_mac.poll(now)) voice_command(c, false);
+        if (voice_mac.ready() && !voice_told) {
+            voice_told = true;
+            voice_mac_at = now;
+            printf("Voice control on: say \"forward\", \"look left\", \"stop\", ... (t or left stick double press: off)\n");
+            fflush(stdout);
+        } else if (!voice_mac.on() && !voice_mac.error().empty()) {   // it ended by itself
+            std::string why = voice_mac.error();
+            bool again = voice_told && now - voice_mac_at > 2000 && why == "the microphone changed";
+            printf("Voice control: %s%s\n", why.c_str(), again ? ", starting again" : "; off");
+            fflush(stdout);
+            voice_told = false;
+            if (!again || !voice_mac.start(voice_exe, true)) voice_mac.clear_error();
+        }
+        std::vector<int16_t> spoken = web.sound();
+        if (!web.here()) voice_pad.stop();
+        else {
+            if (!spoken.empty() && !voice_pad.on() && voice_pad.error().empty() && !voice_pad.start(voice_exe, false))
+                printf("Voice control (iPad): %s\n", voice_pad.error().c_str());
+            voice_pad.sound(spoken, now);
+            for (const std::string& c : voice_pad.poll(now)) voice_command(c, true);
+        }
         if (dpad_button >= 0 && now >= dpad_next) {   // D-pad held: repeat
             if (pad.held((SDL_GameControllerButton)dpad_button)) dpad(dpad_button);
             else dpad_button = -1;
@@ -992,8 +1101,13 @@ int main(int argc, char** argv) {
             double curve = std::pow(stick_push(vertical ? ay : ax), DRIVE_EXPO);
             stick_speed = SPEED_MIN + 5 * (int)lround((speed - SPEED_MIN) * curve / 5);
         }
+        // a spoken move ends by itself; a key, a stick, a mode, a lost link or a lost iPad ends it at once
+        if (voice_dir && ((Sint32)(now - voice_until) >= 0 || !held.empty() || stick_dir || seek_req || auto_req || robu_auto ||
+                          restarting || robu_off || now - last_telemetry > LINK_TIMEOUT_MS ||
+                          (voice_ipad && web.silent_ms() > WEB_SILENT_MS)))
+            voice_dir = 0;
         // a held drive key wins over the stick
-        int dir = !held.empty() ? held.back() : stick_dir;
+        int dir = !held.empty() ? held.back() : stick_dir ? stick_dir : voice_dir;
         int drive_speed = held.empty() && stick_dir ? stick_speed : speed;
         {   // remote control, driving ahead: what is close ahead shown on the video; the straight lock on: slower,
             // and no further ahead when very close (turning and backing up still work)
@@ -1007,13 +1121,15 @@ int main(int argc, char** argv) {
             guard_cm = ahead ? near : -1;
             guard_level = guard_cm <= 0 ? 0 : guard_cm < GUARD_RED_CM ? 2 : guard_cm < GUARD_WARN_CM ? 1 : 0;
             guard_slow = guard_stop = false;
+            // (the lock keeps the wheels at the power that turns them). A spoken move is stopped from further away
+            bool spoken_move = voice_dir && dir == voice_dir && held.empty() && !stick_dir;
             if (ahead && wheel_lock && dir == 1 && guard_cm > 0) {
                 if (guard_cm < GUARD_SLOW_CM) {
                     double f = std::max(0.0, std::min(1.0, (guard_cm - GUARD_RED_CM) / (GUARD_SLOW_CM - GUARD_RED_CM)));
                     int cap = SPEED_MIN + 5 * (int)lround((drive_speed - SPEED_MIN) * f / 5);
                     if (cap < drive_speed) { drive_speed = std::max(SPEED_MIN, cap); guard_slow = true; }
                 }
-                if (guard_cm < GUARD_STOP_CM) {
+                if (guard_cm < (spoken_move ? GUARD_RED_CM : GUARD_STOP_CM)) {
                     if (!guard_close_since) guard_close_since = now ? now : 1;
                     if (now - guard_close_since >= GUARD_STOP_MS) {
                         if (sent_dir == 1) {
@@ -1168,6 +1284,8 @@ int main(int argc, char** argv) {
                       stick_push(lx) > 0 || stick_push(ly) > 0 || keys[SDL_SCANCODE_I] ||
                       keys[SDL_SCANCODE_K] || keys[SDL_SCANCODE_J] || keys[SDL_SCANCODE_L];
         wait_ms = moving ? 4 : (int)std::max<Sint32>(1, (Sint32)HEARTBEAT_MS - (Sint32)(now - last_send));
+        if (voice_dir) wait_ms = 4;
+        else if (voice_mac.on()) wait_ms = std::min(wait_ms, 20);   // the listener does not wake the loop either
         if (web.here()) wait_ms = std::min(wait_ms, 8);   // the iPad's messages do not wake the loop
         if (start_pending)   // wake when the second press is no longer coming
             wait_ms = std::min(wait_ms, (int)std::max<Sint32>(1, (Sint32)(START_DOUBLE_MS + 1) - (Sint32)(now - start_pending)));
@@ -1668,7 +1786,7 @@ int main(int argc, char** argv) {
             j.num("guard", guard_level).num("guardcm", guard_cm);
             j.flag("mac", !held.empty() || std::max(std::fabs(pad.axis(SDL_CONTROLLER_AXIS_RIGHTX)),
                                                     std::fabs(pad.axis(SDL_CONTROLLER_AXIS_RIGHTY))) > STICK_DEADZONE);
-            j.num("mic", web.mic_level());
+            j.num("mic", web.mic_level()).str("heard", voice_pad.heard()).num("heardn", voice_pad.count()).str("voice", !voice_pad.error().empty() ? "error" : voice_pad.ready() ? "on" : "");
             bool so = link && sys_rx && now - sys_rx < SYSTEM_STALE_MS;   // the system panel
             j.flag("sys", so);
             if (so) {
@@ -2047,12 +2165,13 @@ int main(int argc, char** argv) {
             ps.pm.find = seek_req ? (seek_code ? 2 : 1) : 0;
             ps.pm.floor = floor_on ? 2 : 0;
             ps.pm.avoid = link && robu_auto ? 2 : auto_req ? 1 : 0;
+            if (voice_mac.on()) ps.voice = !voice_mac.ready() ? "voice: starting" : voice_mac.heard().empty() ? "voice: listening" : voice_mac.heard();
             char pk[200];
             snprintf(pk, sizeof(pk), "%s%s|%s|%s|%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", kk, spd, bal,
                      ps.obstacle_text.c_str(), ps.speed, ps.drive_speed, (int)ps.stick, ps.balance, ps.pan, ps.tilt,
                      (int)ps.self, ps.dir, ps.cam, (int)ps.gamepad, (int)link, link ? (int)lround(robu_dist) : -2,
                      ps.mode, ps.pm.follow, ps.pm.find, ps.pm.floor, ps.pm.avoid);
-            if (panel_t.stale(pk)) {
+            if (panel_t.stale(std::string(pk) + "|" + ps.voice)) {
                 panel_t.c.reset(PANEL_W, WHEELS_Y, k, BG, false);
                 draw_panel(panel_t.c, ps);
                 panel_t.upload(ren);
@@ -2111,6 +2230,8 @@ int main(int argc, char** argv) {
     net.join();
     close(sock);
     ride.stop();
+    voice_mac.stop();
+    voice_pad.stop();
     detection.stop();
     video.stop();
     if (tex) SDL_DestroyTexture(tex);

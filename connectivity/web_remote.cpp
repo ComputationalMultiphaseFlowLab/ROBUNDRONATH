@@ -90,6 +90,7 @@ struct WebRemote::Impl : std::enable_shared_from_this<WebRemote::Impl> {
     WebInput in;
     double heard = -1e12;
     std::vector<std::string> cmds;
+    std::vector<int16_t> spoken;
 
     std::atomic<bool> here{false};
     std::atomic<int> underway{0};
@@ -119,7 +120,7 @@ struct Counted {   // counts the open connections
 // ---- the iPad's WebSocket ----
 // from the iPad, text: "<its clock, ms> <word> ...": in dx dy cx cy | cmd <name> [value] | bye
 //   first of all: "<clock> key <key>" or "<clock> code <6 digits>";  "ack" a frame shown
-//   binary: the microphone trial's sound (16-bit samples): only its loudness is looked at
+//   binary: its microphone, while "Hold to talk" is held: its clock (a double, ms), then 16 kHz 16-bit samples
 // to the iPad, text: the state (JSON), {"paired":...}, {"refused":...}, {"replaced":true}; binary: a JPEG
 struct WsSession : std::enable_shared_from_this<WsSession> {
     std::shared_ptr<WebRemote::Impl> srv;
@@ -171,8 +172,13 @@ struct WsSession : std::enable_shared_from_this<WsSession> {
     }
     void sound() {
         if (!trusted) { drop(); return; }
-        size_t n = buf.size() / 2;
+        if (srv->client.get() != this || buf.size() < 8 || buf.size() % 2) return;
         const unsigned char* d = (const unsigned char*)buf.data().data();
+        double t;
+        memcpy(&t, d, 8);
+        if (!std::isfinite(t) || late(t) || closed) return;   // old sound must not become a move
+        d += 8;
+        size_t n = (buf.size() - 8) / 2;
         double sum = 0;
         for (size_t i = 0; i < n; i++) {
             int16_t v;
@@ -181,6 +187,11 @@ struct WsSession : std::enable_shared_from_this<WsSession> {
         }
         srv->mic_db = n && sum > 0 ? std::max(-99.0, 10 * log10(sum / n / (32768.0 * 32768.0))) : -99.0;
         srv->mic_at = now_ms();
+        std::lock_guard<std::mutex> lock(srv->mutex);
+        if (srv->spoken.size() > 32000) srv->spoken.clear();   // nobody takes it
+        size_t had = srv->spoken.size();
+        srv->spoken.resize(had + n);
+        if (n) memcpy(srv->spoken.data() + had, d, n * 2);
     }
     // held up on the way (Wi-Fi) for longer than WEB_SILENT_MS: what it asked for is out of date. The
     // quickest message so far gives the difference of the clocks (let rise slowly: the clocks drift)
@@ -419,6 +430,7 @@ void WebRemote::Impl::left(WsSession* s) {
         std::lock_guard<std::mutex> lock(mutex);
         in = WebInput();
         heard = -1e12;
+        spoken.clear();
     }
     mic_at = -1e12;
     client.reset();
@@ -549,3 +561,9 @@ void WebRemote::frame(const cv::Mat& bgr) {
     p_->frame_cv.notify_one();
 }
 double WebRemote::mic_level() const { return now_ms() - p_->mic_at < 500 ? p_->mic_db.load() : -99; }
+std::vector<int16_t> WebRemote::sound() {
+    std::vector<int16_t> v;
+    std::lock_guard<std::mutex> lock(p_->mutex);
+    v.swap(p_->spoken);
+    return v;
+}

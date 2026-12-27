@@ -82,6 +82,7 @@ struct PanelState {
     bool self = false;      // ROBU drives itself (obstacle avoidance on ROBU)
     double dist = -1;       // obstacle, cm (-1 none)
     PanelModes pm;
+    std::string voice;      // voice control: what it heard last; empty: off
 };
 
 // a dark pill with a coloured dot and a label; returns its width
@@ -122,7 +123,15 @@ static void draw_panel(Canvas& c, const PanelState& s) {
     c.rrect_grad(bx, by, bw, bh, 11, mode_col[mode], mix(mode_col[mode], BG, 0.55));
     c.circle(bx + 18, by + bh / 2, 4, white);
     c.text(mode_text[mode], bx + 32, by + 21, 13, white, true);
-    c.text_right("MODE", bx + bw - 14, by + 20, 9, mix(white, mode_col[mode], 0.35), true);
+    if (s.voice.empty()) c.text_right("MODE", bx + bw - 14, by + 20, 9, mix(white, mode_col[mode], 0.35), true);
+    else {   // the end of what was heard, as much as fits
+        std::string v = s.voice;
+        double room = bw - 14 - 32 - c.width(mode_text[mode], 13, true) - 20;
+        while (!v.empty() && c.width(v, 12) > room) {
+            do v.erase(0, 1); while (!v.empty() && ((unsigned char)v[0] & 0xC0) == 0x80);
+        }
+        c.text_right(v, bx + bw - 14, by + 21, 12, white);
+    }
 
     // the four modes, each with its gamepad button as a key cap: lit while on, dim while starting
     struct Chip { const char* button; const char* name; int state; cv::Scalar col; };
@@ -372,7 +381,7 @@ static const Binding BINDINGS[] = {
     {"Speed gears",          "1 - 6",            ""},
     {"Wheel balance",        "Left / Right",     "D-pad left / right"},
     {"Reset wheel balance",  "Q",                "Right stick click"},
-    {"Straight lock on/off", "G",                "Right stick double press"},
+    {"Straight lock (on at start)", "G",                "Right stick double press"},
     {"Move camera (hold)",   "I  K  J  L",       "Left stick"},
     {"Centre camera",        "Space, M",         "Left stick click"},
     {"Camera on / off",      "C",                "Y"},
@@ -386,6 +395,7 @@ static const Binding BINDINGS[] = {
     {"Floor camera",         "F",                "RB"},
     {"Obstacle avoidance",   "O (again: remote)", "RT (again: remote)"},
     {"Record ride (on Mac)", "R",                ""},
+    {"Voice control",        "T, say \"forward\"", "Left stick double press"},
     {"Stop + quit RCBot3",   "Esc",              "Back"},
 };
 
