@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
 
 // gamepad
@@ -72,12 +73,21 @@ static double stick_push(double v) {
     return std::min(1.0, std::max(0.0, (std::fabs(v) - STICK_DEADZONE) / (1 - STICK_DEADZONE)));
 }
 
+// the start questions on the iPad too (web_remote.h): show puts one there, answer gives 1 yes, 0 no,
+// -1 no answer yet
+struct RemoteAsk {
+    std::function<void(const std::string&)> show;
+    std::function<int()> answer;
+};
+static RemoteAsk g_ask;
+
 // y/n typed in the terminal, or Y/B on the gamepad: 1 yes, 0 no, -1 Ctrl-C (SDL2 turns
 // Ctrl-C into a quit event once it has started)
 static int ask_yes_no(const char* question, bool without_terminal, Gamepad& pad) {
     if (!isatty(STDIN_FILENO)) return without_terminal ? 1 : 0;
     printf("%s (y/n%s) ", question, pad.gc ? ", or Y/B on the gamepad" : "");
     fflush(stdout);
+    if (g_ask.show) g_ask.show(question);
     for (;;) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -86,6 +96,8 @@ static int ask_yes_no(const char* question, bool without_terminal, Gamepad& pad)
             if (pad.pressed(e, SDL_CONTROLLER_BUTTON_Y)) { printf("y (gamepad)\n"); return 1; }
             if (pad.pressed(e, SDL_CONTROLLER_BUTTON_B)) { printf("n (gamepad)\n"); return 0; }
         }
+        int a = g_ask.answer ? g_ask.answer() : -1;
+        if (a >= 0) { printf("%s (iPad)\n", a ? "y" : "n"); return a; }
         struct pollfd in = {STDIN_FILENO, POLLIN, 0};
         if (poll(&in, 1, 20) > 0) {
             char answer[16] = "";
@@ -118,6 +130,8 @@ static int wait_choice(Gamepad& pad) {
             else if (pad.pressed(e, SDL_CONTROLLER_BUTTON_B)) choice = 'b';
             else if (pad.pressed(e, SDL_CONTROLLER_BUTTON_X)) choice = 'n';
         }
+        int a = !choice && g_ask.answer ? g_ask.answer() : -1;
+        if (a >= 0) choice = a ? 'y' : 'n';
         struct pollfd in = {STDIN_FILENO, POLLIN, 0};
         if (!choice && poll(&in, 1, 20) > 0) {
             char c;
@@ -140,6 +154,7 @@ static bool ask_after_failure(Gamepad& pad, std::string& host) {
                "  b  (gamepad B)  enter a new address for ROBU\n"
                "  n  (gamepad X)  exit\n", host.c_str());
         fflush(stdout);
+        if (g_ask.show) g_ask.show("Could not connect to ROBU. Try again?");
         int c = wait_choice(pad);
         if (c == 'y') { printf("Trying again...\n"); return true; }
         if (c != 'b') { printf("Exiting.\n"); return false; }

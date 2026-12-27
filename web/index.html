@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ROBU remote</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ROBU">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app" data-panel="1">
+  <header>
+    <b>ROBU</b>
+    <span class="pill" id="p-mac"><i></i><span>Mac</span></span>
+    <span class="pill" id="p-robu"><i></i><span>ROBU</span></span>
+    <span id="badge">Remote control</span>
+    <span id="status"></span>
+    <button id="b-panel">Panel</button>
+    <button id="b-help">Help</button>
+  </header>
+
+  <main>
+    <section id="view">
+      <canvas id="video" width="800" height="600"></canvas>
+      <p id="novideo">The camera is off</p>
+      <p id="stale" hidden>Video has stopped</p>
+    </section>
+    <section id="hud">
+      <strong id="dir">Stop</strong>
+      <div class="wheel"><span>Left</span><div class="bar"><i id="wl"></i></div><output id="wln">--</output></div>
+      <div class="wheel"><span>Right</span><div class="bar"><i id="wr"></i></div><output id="wrn">--</output></div>
+      <span id="pwm"></span>
+      <span id="obst">Obstacle <b id="dist">--</b></span>
+    </section>
+    <section id="sticks">
+      <div class="stick" id="s-cam" aria-label="Camera stick"><i></i><span>Camera</span></div>
+      <button id="stop">STOP</button>
+      <div class="stick" id="s-drive" aria-label="Drive stick"><i></i><span>Drive</span></div>
+    </section>
+  </main>
+
+  <aside id="panel">
+    <div class="grid2" id="modes">
+      <button class="tog teal" data-t="follow">Follow Mickey</button>
+      <button class="tog orange" data-t="seek">Find Mickey</button>
+      <button class="tog green" data-t="floor">Floor camera</button>
+      <button class="tog purple" data-t="auto">Avoid obstacles</button>
+    </div>
+    <h2>Speed <output id="speed">--</output></h2>
+    <div class="seg" id="gears"></div>
+    <div class="grid2">
+      <button id="slower">Slower</button><button id="faster">Faster</button>
+    </div>
+    <h2>Wheel balance <output id="balance">--</output></h2>
+    <div class="grid3">
+      <button data-c="balance 1">Left +5</button><button data-c="balance 0">Reset</button><button data-c="balance -1">Right +5</button>
+    </div>
+    <button class="tog blue wide" data-t="lock">Straight lock</button>
+    <h2>Camera <output id="head">--</output></h2>
+    <div class="grid2">
+      <button class="tog blue" data-t="camera">Camera</button><button data-c="centre">Centre</button>
+    </div>
+    <h2>Shown on the video</h2>
+    <div class="seg" id="overlays"></div>
+    <div id="system">
+      <h2>ROBU's Pi</h2>
+      <dl id="stats"></dl>
+      <h2>More</h2>
+      <button class="tog red wide" data-t="record">Record ride (on the Mac)</button>
+      <button class="wide" id="mic">Microphone test: hold and speak</button>
+      <p id="micsay" class="note"></p>
+      <div class="grid3">
+        <button id="restart">Restart ROBU</button><button id="quit">Close remote</button><button id="shutdown" class="danger">Shut down</button>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<div id="cover" class="over">
+  <div class="card">
+    <h1 id="c-title">Connecting to the Mac</h1>
+    <p id="c-text"></p>
+    <form id="c-pair" hidden>
+      <label for="code">Pairing code, shown in the terminal on the Mac</label>
+      <input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off">
+      <button class="main">Pair</button>
+    </form>
+    <div id="c-ask" class="grid2" hidden><button id="no">No</button><button id="yes" class="main">Yes</button></div>
+    <button id="c-again" class="main wide" hidden>Connect</button>
+  </div>
+</div>
+
+<div id="confirm" class="over" hidden>
+  <div class="card">
+    <h1 id="q-title"></h1>
+    <p id="q-text"></p>
+    <div class="grid2"><button id="q-no">Cancel</button><button id="q-yes" class="danger"></button></div>
+  </div>
+</div>
+
+<div id="help" class="over" hidden>
+  <div class="card tall">
+    <h1>How to drive ROBU</h1>
+    <dl>
+      <dt>Drive stick</dt><dd>Up and down drive, left and right turn on the spot. Further is faster, up to the set speed. Let go to stop.</dd>
+      <dt>Camera stick</dt><dd>Turns ROBU's head. Tap it twice to centre.</dd>
+      <dt>STOP</dt><dd>Stops ROBU, and ends Find Mickey and obstacle avoidance. Lift your thumbs before driving again.</dd>
+      <dt>Follow Mickey</dt><dd>The camera follows the doll. ROBU stays where it is.</dd>
+      <dt>Find Mickey</dt><dd>ROBU looks for the doll and drives to it.</dd>
+      <dt>Avoid obstacles</dt><dd>ROBU drives about by itself toward open floor.</dd>
+      <dt>Floor camera</dt><dd>Finds where the floor ends, for obstacle avoidance.</dd>
+      <dt>Straight lock</dt><dd>ROBU holds its heading, and slows down and stops for things ahead.</dd>
+      <dt>Wheel balance</dt><dd>More power to one wheel, if ROBU pulls to the other side.</dd>
+      <dt>Panel</dt><dd>The controls, then also ROBU's Pi and more, then hidden.</dd>
+      <dt>If the iPad drops out</dt><dd>ROBU stops. Keep this app open: closing it or locking the iPad stops ROBU too.</dd>
+      <dt>The Mac's keys and gamepad</dt><dd>They win over the drive stick here.</dd>
+    </dl>
+    <button id="help-close" class="main wide">Close</button>
+  </div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

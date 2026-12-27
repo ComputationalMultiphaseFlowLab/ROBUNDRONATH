@@ -18,6 +18,16 @@ endif
 # prerequisites when it reads the rule)
 VIDEO_OBJS = build/video_receiver.o build/yolox_detector.o
 
+# rc_remote3's iPad app (connectivity/web_remote.h): needs Boost and OpenSSL (brew install boost openssl@3);
+# without them the remote is built without it
+BOOST_DIR ?= /opt/homebrew/opt/boost
+SSL_DIR ?= /opt/homebrew/opt/openssl@3
+ifneq ($(and $(wildcard $(BOOST_DIR)/include/boost/beast.hpp),$(wildcard $(SSL_DIR)/include/openssl/ssl.h)),)
+IPAD_FLAGS = -DWITH_IPAD -I$(BOOST_DIR)/include -I$(SSL_DIR)/include
+IPAD_LIBS = -L$(SSL_DIR)/lib -lssl -lcrypto
+IPAD_OBJ = build/web_remote.o
+endif
+
 # Sources: motor/ (motor driver: GPIO, motors, encoders, camera servos), sensors/ (ultrasonic
 # distance), vision/ (detection,
 # floor and ball finding, models), connectivity/ (video streaming and sockets), main/ (RCBot3,
@@ -40,10 +50,10 @@ RCBOT3: main/RCBot3.cpp build/gpio_pin.o build/motor.o $(ROBOT_HEADERS) motor/wh
 	g++ -O2 build/gpio_pin.o build/motor.o -I/usr/include/python3.7/ main/RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
-REMOTE: main/rc_remote3.cpp $(VIDEO_OBJS) build/floor_vision.o vision/floor_vision.h vision/follow_target.h vision/detection_worker.h \
+REMOTE: main/rc_remote3.cpp $(VIDEO_OBJS) $(IPAD_OBJ) connectivity/web_remote.h build/floor_vision.o vision/floor_vision.h vision/follow_target.h vision/detection_worker.h \
         connectivity/robu_link.h telemetry/ride_log.h telemetry/wheel_log.h telemetry/robu_status.h main/avoider.h main/mickey_seeker.h \
         main/remote_config.h main/remote_input.h main/remote_canvas.h main/remote_panels.h vision/turn_check.h vision/turn_match.h
-	$(CXX) -std=c++17 -O2 -Wall main/rc_remote3.cpp $(VIDEO_OBJS) build/floor_vision.o $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) -o rc_remote3.exe
+	$(CXX) -std=c++17 -O2 -Wall $(IPAD_FLAGS) main/rc_remote3.cpp $(VIDEO_OBJS) $(IPAD_OBJ) build/floor_vision.o $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) $(IPAD_LIBS) -o rc_remote3.exe
 # tests on the Mac: replay recorded rides through the floor camera (~/ROBU_runs/rides/<ride> [--search] [--dump dir]),
 # and obstacle avoidance against a simulated ROBU and room
 FLOOR_TUNE: tools/floor_tune.cpp build/floor_vision.o vision/floor_vision.h build/yolox_detector.o
@@ -58,6 +68,8 @@ SEEK_SIM: tools/seek_sim.cpp main/mickey_seeker.h main/avoider.h vision/follow_t
 # rc_remote3's newest-frame video receiver (connectivity/) and YOLOX detector (vision/)
 build/video_receiver.o: connectivity/video_receiver.cpp connectivity/video_receiver.h connectivity/config.h | build
 	$(CXX) -O2 -c connectivity/video_receiver.cpp $(OPENCV_FLAGS) -o $@
+build/web_remote.o: connectivity/web_remote.cpp connectivity/web_remote.h | build
+	$(CXX) -O2 -Wall $(IPAD_FLAGS) -c connectivity/web_remote.cpp $(OPENCV_FLAGS) -o $@
 build/yolox_detector.o: vision/yolox_detector.cpp vision/yolox_detector.h | build
 	$(CXX) -O2 -c vision/yolox_detector.cpp $(OPENCV_FLAGS) -o $@
 # rc_remote3's floor camera: where the floor ends in each frame (distances for obstacle avoidance)

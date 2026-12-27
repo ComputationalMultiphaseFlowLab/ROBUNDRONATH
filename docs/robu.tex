@@ -978,8 +978,10 @@ P5 & Floor tests & Two rooms and the hall. Tape crosses on the floor at
 \section{Future implementation: voice control and an iPad app}
 \label{sec:future}
 
-\textbf{Status: planned, nothing built yet.} The work is in three phases,
-in this order, each finished and tested before the next starts:
+\textbf{Status (27 December 2026):} Phase~B, the iPad app, is built and was
+tested on the Mac against a stand-in for ROBU; it still has to be tried on
+the iPad and on ROBU itself. Phases A and C are planned. The work is in
+three phases:
 \begin{enumerate}
   \item \textbf{Phase A: voice control on the Mac}
     (Section~\ref{sec:voice}). Spoken commands in the present remote,
@@ -1131,6 +1133,16 @@ $\longleftrightarrow$ iPad (screen and touch)
   \item \textbf{Needs}: the Mac on, awake and running the remote.
 \end{itemize}
 
+\paragraph{As built.} The server is \texttt{connectivity/web\_remote.cpp}, the
+app's pages are in \texttt{web/}, and \texttt{tools/ipad\_cert.sh} makes the
+certificate and lists what to do on the iPad. The key that signs the
+certificate is deleted at once, and the certificate is good only for the
+Mac's own name and local addresses. In the tests on the Mac, ROBU was told to
+stop about 0.3\,s after the iPad went silent, and at once when the app was
+closed. Find Mickey and obstacle avoidance get 1.5\,s of silence, so that a
+short Wi-Fi dropout does not end a search. Messages held up on the way for
+more than 0.3\,s are thrown away, except STOP.
+
 \subsubsection{Safety}
 
 \begin{itemize}
@@ -1152,15 +1164,15 @@ $\longleftrightarrow$ iPad (screen and touch)
 \toprule
 & What & Done when \\
 \midrule
-B1 & Connection and video, view only: the server in \texttt{rc\_remote3},
+B1 & (Built) Connection and video: the server in \texttt{rc\_remote3},
   the certificate and the pairing code; video and live panel on the iPad. A
   short trial of the iPad's microphone in the web app, for Phase C &
   Video is smooth and its delay measured; the Mac remote is not slowed; web
   app or native app decided \\
-B2 & Driving: drive stick (right), camera stick (left), speed, a large STOP;
+B2 & (Built) Driving: drive stick (right), camera stick (left), speed, a large STOP;
   the safety rules above & Every stop rule works without ROBU, then with its
   wheels off the floor, then on the carpet \\
-B3 & The other features: Find Mickey, Follow Mickey, floor camera, obstacle
+B3 & (Built) The other features: Find Mickey, Follow Mickey, floor camera, obstacle
   avoidance; camera, overlays, wheel balance, straight lock, recording; floor
   map, system panel, help; restart and shutdown; the remote's start questions
   & Everything in the Mac remote's help works from the iPad \\

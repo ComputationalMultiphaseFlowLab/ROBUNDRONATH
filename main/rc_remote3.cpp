@@ -93,6 +93,12 @@
 //                      printed in the terminal, to find out what a gamepad sends
 // A held drive key wins over the right stick.
 //
+// iPad (web_remote.h, web/): the same controls, panel and video as a web app, over the local network.
+//   Once: tools/ipad_cert.sh makes its certificate and says what to do on the iPad. From then on the
+//   remote serves it at https://<this Mac>.local:8443 (ROBU_IPAD=0: not). The Mac's keys and gamepad
+//   win over the iPad's sticks. ROBU stops when the iPad is silent for 0.3 s; Find Mickey and obstacle
+//   avoidance started on the iPad end when it is gone for 1.5 s, or at once when the app is closed.
+//
 // Wheel speeds, live (10 times a second) from ROBU's wheel encoders, in get_speed()'s
 // units; the bars' full scale grows to the fastest speed seen. With the camera on they are
 // drawn over the bottom of the video in a translucent band, with ROBU's direction, the PWM
@@ -148,6 +154,7 @@
 #include <vector>
 #include "../connectivity/video_receiver.h"
 #include "../connectivity/robu_link.h"
+#include "../connectivity/web_remote.h"
 #include "../vision/yolox_detector.h"
 #include "../vision/floor_vision.h"
 #include "../vision/follow_target.h"
@@ -189,6 +196,32 @@ int main(int argc, char** argv) {
     }
     if (!pad.gc) printf("No gamepad (keyboard only; a gamepad plugged in later is used too)\n");
 
+    // the iPad app, once tools/ipad_cert.sh has made its certificate
+    WebRemote web;
+    const char* ipad_env = getenv("ROBU_IPAD");
+    std::string web_keys = runs_dir() + "/ipad";
+    if ((!ipad_env || strcmp(ipad_env, "0") != 0) && access((web_keys + "/server.crt").c_str(), R_OK) == 0) {
+        std::string error;
+        char name[256] = "this Mac's name.local";   // the name the certificate is for
+        if (FILE* f = fopen((web_keys + "/name.txt").c_str(), "r")) {
+            if (fscanf(f, "%255s", name) != 1) name[0] = 0;
+            fclose(f);
+        }
+        if (web.start(exe_dir() + "/web", web_keys, WEB_PORT, error))
+            printf("iPad app: https://%s:%d   pairing code %s (asked for once)\n", name, WEB_PORT, web.code().c_str());
+        else printf("iPad app not started: %s\n", error.c_str());
+        g_ask.show = [&](const std::string& q) {
+            web.commands();   // answers to an earlier question do not count
+            web.state(Json().str("phase", "ask").str("text", q).text());
+        };
+        g_ask.answer = [&] {
+            int a = -1;
+            for (const std::string& c : web.commands()) if (c == "yes" || c == "no") a = c == "yes";
+            if (a >= 0) web.state(Json().str("phase", "wait").str("text", "Working...").text());
+            return a;
+        };
+    }
+
     if (ask_yes_no("Connect with ROBU?", true, pad) != 1) {
         printf("Not connecting.\n");
         return 0;
@@ -196,6 +229,7 @@ int main(int argc, char** argv) {
     bool own_rcbot3 = false;   // true: this remote started RCBot3, so it also stops it
     int sock = -1;
     for (;;) {   // connect; on failure ask: try again, new address, or exit
+        web.state(Json().str("phase", "wait").str("text", "Connecting to ROBU...").text());
         sock = open_socket(host_name.c_str(), port);
         if (sock >= 0 && start_rcbot3(host_name.c_str(), port, own_rcbot3)) break;
         if (sock >= 0) close(sock);
@@ -320,6 +354,7 @@ int main(int argc, char** argv) {
 
 
     int want_camera = ask_yes_no("Camera on?", false, pad);
+    web.state(Json().str("phase", "wait").str("text", "Starting...").text());
     if (want_camera < 0) {   // Ctrl-C: a RCBot3 this remote started stops too
         if (own_rcbot3) {
             const char* quit = "ROBU3 1 0 0 0 90 90 1 0";
@@ -428,6 +463,9 @@ int main(int argc, char** argv) {
     uint64_t shown = 0;
     char last_title[200] = "";
     bool running = true, quit_robu = false;
+    Uint32 web_state_at = 0;                  // the iPad was last told the state
+    bool web_mode = false;                    // the iPad started Find Mickey or obstacle avoidance
+    SDL_Texture* web_tex = nullptr;           // the video with its overlays, for the iPad
     // test run: ROBU_AUTO_TEST=<seconds> turns the camera on, starts obstacle avoidance once the
     // floor camera has had 8 s to learn the floor, and after that many seconds goes back to
     // remote control and closes the remote (the ride is recorded as usual). Keys still work.
@@ -709,6 +747,7 @@ int main(int argc, char** argv) {
     auto toggle_auto = [&](const char* key) {
         if (!auto_req && seek_req) toggle_seek(key);   // one or the other drives
         auto_req = !auto_req;
+        web_mode = auto_req && !strcmp(key, "iPad");
         auto_req_since = SDL_GetTicks();
         ride.event(auto_req_since, "obstacle avoidance %s (%s)", auto_req ? "on" : "off", key);
         if (auto_req) printf("Obstacle avoidance on (%s again: back to remote control)\n", key);
@@ -735,6 +774,7 @@ int main(int argc, char** argv) {
     toggle_seek = [&](const char* key) {
         if (!seek_req && auto_req) toggle_auto(key);
         seek_req = !seek_req;
+        web_mode = seek_req && !strcmp(key, "iPad");
         seek_req_since = SDL_GetTicks();
         ride.event(seek_req_since, "find Mickey %s (%s)", seek_req ? "on" : "off", key);
         if (seek_req) {
@@ -777,6 +817,49 @@ int main(int argc, char** argv) {
         if (b == SDL_CONTROLLER_BUTTON_DPAD_DOWN)  speed = std::max(SPEED_MIN, speed - SPEED_STEP);
         if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT)  balance = std::min(MAX_BALANCE, balance + 1);
         if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) balance = std::max(-MAX_BALANCE, balance - 1);
+    };
+
+    // a button on the iPad. The switches say which way ("seek 1"), so a repeated one does no harm
+    auto web_command = [&](const std::string& c) {
+        char name[16] = "";
+        int v = 0;
+        int got = sscanf(c.c_str(), "%15s %d", name, &v);
+        auto is = [&](const char* n, int args) { return got == args + 1 && !strcmp(name, n); };
+        bool want = v != 0;
+        if (is("stop", 0)) {   // everything that makes ROBU drive
+            held.clear();
+            if (seek_req) toggle_seek("iPad");
+            if (auto_req) toggle_auto("iPad");
+        }
+        else if (is("follow", 1)) { if (want != follow.on) toggle_follow("iPad"); }
+        else if (is("seek", 1)) { if (want != seek_req) toggle_seek("iPad"); }
+        else if (is("auto", 1)) { if (want != auto_req) toggle_auto("iPad"); }
+        else if (is("floor", 1)) { if (want != floor_on) toggle_floor(); }
+        else if (is("record", 1)) { if (want != ride.on()) toggle_recording(); }
+        else if (is("camera", 1)) { if (want && !camera) camera_on(); else if (!want) camera_off(); }
+        else if (is("lock", 1)) {
+            if (want != wheel_lock) {
+                wheel_lock = want;
+                balance = 0;   // as g: the balance would steer the lock
+                printf("Straight lock %s\n", wheel_lock ? "on" : "off");
+                fflush(stdout);
+            }
+        }
+        else if (is("overlay", 1)) { if (v >= 0 && v < 4) overlay = v; }
+        else if (is("speed", 1)) speed = std::min(SPEED_MAX, std::max(SPEED_MIN, v));
+        else if (is("faster", 0)) speed = std::min(SPEED_MAX, speed + SPEED_STEP);
+        else if (is("slower", 0)) speed = std::max(SPEED_MIN, speed - SPEED_STEP);
+        else if (is("balance", 1)) balance = v == 0 ? 0 : std::min(MAX_BALANCE, std::max(-MAX_BALANCE, balance + (v > 0 ? 1 : -1)));
+        else if (is("centre", 0)) { pan = 90; tilt = 90; follow.manual(SDL_GetTicks()); }
+        else if (is("restart", 0)) {   // (the iPad asked "sure?" for these three)
+            if (!restarting) {
+                printf("Restarting ROBU (iPad)\n");
+                fflush(stdout);
+                power_now(false);
+            }
+        }
+        else if (is("shutdown", 0)) shutdown_and_quit();
+        else if (is("quit", 0)) { quit_robu = true; running = false; }
     };
 
     while (running) {
@@ -879,6 +962,13 @@ int main(int argc, char** argv) {
             }
             have = SDL_PollEvent(&e);
         }
+        for (const std::string& c : web.commands()) web_command(c);
+        WebInput wi = web.input();   // the iPad's sticks: zero once it is silent
+        if (web_mode && web.silent_ms() > WEB_MODE_LOST_MS) {   // nobody watching what it started
+            printf("The iPad is gone:\n");
+            if (seek_req) toggle_seek("iPad gone");
+            if (auto_req) toggle_auto("iPad gone");
+        }
         Uint32 now = SDL_GetTicks();
         if (dpad_button >= 0 && now >= dpad_next) {   // D-pad held: repeat
             if (pad.held((SDL_GameControllerButton)dpad_button)) dpad(dpad_button);
@@ -889,6 +979,7 @@ int main(int argc, char** argv) {
         // right stick: the larger axis gives the direction (with hysteresis on diagonals),
         // the push gives the speed: 300 just outside the dead zone, the set speed at full push
         double sx = pad.axis(SDL_CONTROLLER_AXIS_RIGHTX), sy = -pad.axis(SDL_CONTROLLER_AXIS_RIGHTY);
+        if (std::max(std::fabs(sx), std::fabs(sy)) <= STICK_DEADZONE) { sx = wi.drive_x; sy = -wi.drive_y; }   // the iPad's
         double ax = std::fabs(sx), ay = std::fabs(sy);
         int stick_speed = 0;
         if (std::max(ax, ay) <= STICK_DEADZONE) {
@@ -946,6 +1037,7 @@ int main(int argc, char** argv) {
         if (keys[SDL_SCANCODE_J]) pan += step;   // larger pan = ROBU's left
         if (keys[SDL_SCANCODE_L]) pan -= step;
         double lx = pad.axis(SDL_CONTROLLER_AXIS_LEFTX), ly = pad.axis(SDL_CONTROLLER_AXIS_LEFTY);
+        if (std::max(std::fabs(lx), std::fabs(ly)) <= STICK_DEADZONE) { lx = wi.cam_x; ly = wi.cam_y; }   // the iPad's
         pan -= std::copysign(std::pow(stick_push(lx), CAMERA_EXPO), lx) * step;   // stick left: pan left
         tilt += std::copysign(std::pow(stick_push(ly), CAMERA_EXPO), ly) * step;  // stick up: camera up
         // the camera moved by hand: Follow Mickey's search waits a while, so as not to fight it
@@ -1076,6 +1168,7 @@ int main(int argc, char** argv) {
                       stick_push(lx) > 0 || stick_push(ly) > 0 || keys[SDL_SCANCODE_I] ||
                       keys[SDL_SCANCODE_K] || keys[SDL_SCANCODE_J] || keys[SDL_SCANCODE_L];
         wait_ms = moving ? 4 : (int)std::max<Sint32>(1, (Sint32)HEARTBEAT_MS - (Sint32)(now - last_send));
+        if (web.here()) wait_ms = std::min(wait_ms, 8);   // the iPad's messages do not wake the loop
         if (start_pending)   // wake when the second press is no longer coming
             wait_ms = std::min(wait_ms, (int)std::max<Sint32>(1, (Sint32)(START_DOUBLE_MS + 1) - (Sint32)(now - start_pending)));
 
@@ -1560,6 +1653,40 @@ int main(int argc, char** argv) {
                 if (motion >= 0) health.motion = health.motion < 0 ? motion : 0.8 * health.motion + 0.2 * motion;
             }
         }
+        if (web.running() && now - web_state_at >= 100) {   // the iPad (or the next one): what the panel shows, 10 times a second
+            web_state_at = now;
+            Json j;
+            j.str("phase", "run").str("text", last_title).flag("link", link).flag("off", robu_off).flag("restarting", restarting);
+            j.num("dir", link ? robu_dir : 0).num("l", robu_left).num("r", robu_right).num("dist", link ? robu_dist : -1);
+            j.num("wl", link ? wheel_left : -1, 1).num("wr", link ? wheel_right : -1, 1).num("scale", wheel_scale, 1);
+            j.num("stalled", link ? health.stalled : 0).num("speed", speed).num("balance", balance * BALANCE_POINTS);
+            j.num("pan", ipan).num("tilt", itilt).flag("camera", camera).num("cam", link ? robu_cam : 0).flag("video", show_video);
+            j.num("mode", link && robu_auto ? 2 : auto_req ? 1 : seek_req ? (seek_code ? 4 : 3) : 0);
+            j.str("doing", seek_req && seek_code ? MickeySeeker::text(seek_code) : "");
+            j.flag("follow", follow.on).flag("seek", seek_req).flag("floor", floor_on).flag("auto", auto_req);
+            j.flag("lock", wheel_lock).num("locked", link ? robu_lock : 0).flag("record", ride.on()).num("overlay", overlay);
+            j.num("guard", guard_level).num("guardcm", guard_cm);
+            j.flag("mac", !held.empty() || std::max(std::fabs(pad.axis(SDL_CONTROLLER_AXIS_RIGHTX)),
+                                                    std::fabs(pad.axis(SDL_CONTROLLER_AXIS_RIGHTY))) > STICK_DEADZONE);
+            j.num("mic", web.mic_level());
+            bool so = link && sys_rx && now - sys_rx < SYSTEM_STALE_MS;   // the system panel
+            j.flag("sys", so);
+            if (so) {
+                const Health& h = health;
+                j.num("cpu", sys.cpu).num("load", sys.load1, 2).num("ram", sys.ram_used).num("ramall", sys.ram_total);
+                j.num("temp", sys.temp, 1).num("up", sys.uptime / 60).num("volt", sys.throttled & 1 ? 2 : sys.throttled & 0x10000 ? 1 : 0);
+                j.flag("slow", (sys.throttled & 4) != 0).num("wifi", sys.wifi_dbm).num("wifirate", sys.has_net ? sys.wifi_mbps : -1);
+                j.str("ip", sys.ip).str("ssid", sys.ssid).num("rtt", h.rtt_ms);
+                j.num("lostup", h.has && h.cmd_expected ? 100.0 * (h.cmd_expected - std::min(h.cmd_rx, h.cmd_expected)) / h.cmd_expected : -1);
+                j.num("lostdown", h.down_expected ? 100.0 * (h.down_expected - std::min(h.down_rx, h.down_expected)) / h.down_expected : -1);
+                j.num("mhz", h.has ? h.arm_mhz : -1).num("mhzmax", h.arm_max_mhz).num("core", h.core_v, 2);
+                j.num("sd", h.has ? h.sd_used : -1, 1).num("sdall", h.sd_total, 1);
+                j.num("echo", h.has && h.pings ? 100.0 * h.echoes / h.pings : -1).num("pings", h.pings);
+                j.num("ml", h.edges_l >= 0 ? edges_to_m(h.edges_l) : -1, 1).num("mr", h.edges_r >= 0 ? edges_to_m(h.edges_r) : -1, 1);
+                j.num("fps", h.cam_on ? h.fps : -1).num("light", h.light < 0 ? -1 : h.light * 100);
+            }
+            web.state(j.text());
+        }
         // redraw only when something shown changed (idle redraws cost ~25% of a core)
         bool sys_ok = sys_rx && now - sys_rx < SYSTEM_STALE_MS;
         // camera: fps and frames dropped, each second
@@ -1646,6 +1773,7 @@ int main(int argc, char** argv) {
             strncat(title, lk, sizeof(title) - strlen(title) - 1);
         }
         if (ride.on()) strncat(title, "   [REC]", sizeof(title) - strlen(title) - 1);
+        if (web.here()) strncat(title, "   [iPad]", sizeof(title) - strlen(title) - 1);
         if (strcmp(title, last_title) != 0) {
             SDL_SetWindowTitle(win, title);
             strcpy(last_title, title);
@@ -1685,7 +1813,8 @@ int main(int argc, char** argv) {
         SDL_RenderSetScale(ren, (float)k, (float)k);
         char kk[16];
         snprintf(kk, sizeof(kk), "%.2f|", k);
-        fill(ren, 0, 0, win_w, win_h, (Uint8)BG[2], (Uint8)BG[1], (Uint8)BG[0]);
+        bool web_pass = false;   // drawing for the iPad: it shows the telemetry band itself
+        auto draw_video = [&] {
         if (show_video) {
             if (tex && !video_waiting) {
                 SDL_Rect dst = {0, 0, vid_w, vid_h};
@@ -1751,7 +1880,7 @@ int main(int argc, char** argv) {
                 if (guard_level) {   // remote control: something close ahead: a frame round the video and a banner
                     Uint8 gr = guard_level == 2 ? 240 : 250, gg = guard_level == 2 ? 50 : 200, gb = guard_level == 2 ? 40 : 40;
                     SDL_SetRenderDrawColor(ren, gr, gg, gb, 255);
-                    int bh = vid_h - HUD_H;
+                    int bh = web_pass ? vid_h : vid_h - HUD_H;
                     for (int t = 0; t < 5; t++) {
                         SDL_Rect r = {t, t, vid_w - 2 * t, bh - 2 * t};
                         SDL_RenderDrawRect(ren, &r);
@@ -1849,6 +1978,7 @@ int main(int argc, char** argv) {
                 waiting_t.draw(ren, vid_w / 2 - 110, vid_h / 2 - 15, 300, 30);
             }
             // telemetry and wheel speeds over the bottom of the video, translucent
+            if (!web_pass) {
             char hk[160];
             snprintf(hk, sizeof(hk), "%s%d %d %d %d %d %d %d %d %d", kk, health.stalled, vid_w, (int)link, robu_dir,
                      robu_left, robu_right, (int)lround(robu_dist), link ? (int)lround(wheel_left * 10) : -9,
@@ -1860,12 +1990,37 @@ int main(int argc, char** argv) {
                 hud_t.upload(ren);
             }
             hud_t.draw(ren, 0, vid_h - HUD_H, vid_w, HUD_H);
+            }
             if (map_shown) {   // Find Mickey's floor map, top right
                 int side = std::max(120, vid_h * 2 / 5);
                 SDL_Rect mr = {vid_w - side - 8, 8, side, side};
                 SDL_RenderCopy(ren, map_tex, nullptr, &mr);
             }
         }
+        };
+        // for the iPad: the same video and overlays, drawn at its size into a picture of their own
+        if (new_frame && show_video && tex && !video_waiting && web.wants_frame()) {
+            if (!web_tex)
+                web_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, WEB_VIDEO_W, WEB_VIDEO_H);
+            if (web_tex && SDL_SetRenderTarget(ren, web_tex) == 0) {
+                int w0 = vid_w, h0 = vid_h;
+                vid_w = WEB_VIDEO_W;
+                vid_h = WEB_VIDEO_H;
+                web_pass = true;
+                SDL_RenderSetScale(ren, 1, 1);
+                draw_video();
+                web_pass = false;
+                vid_w = w0;
+                vid_h = h0;
+                cv::Mat shot(WEB_VIDEO_H, WEB_VIDEO_W, CV_8UC3);
+                bool ok = SDL_RenderReadPixels(ren, nullptr, SDL_PIXELFORMAT_BGR24, shot.data, (int)shot.step) == 0;
+                SDL_SetRenderTarget(ren, nullptr);
+                SDL_RenderSetScale(ren, (float)k, (float)k);
+                if (ok) web.frame(shot);
+            }
+        }
+        fill(ren, 0, 0, win_w, win_h, (Uint8)BG[2], (Uint8)BG[1], (Uint8)BG[0]);
+        draw_video();
         // the control panel (draw_panel): status, who drives, the modes, the drive pad (what the
         // controls ask for, or what ROBU does while it avoids obstacles) and the telemetry
         if (panel_shown()) {
@@ -1949,6 +2104,9 @@ int main(int argc, char** argv) {
                          (int)lround(pan), (int)lround(tilt), quit_robu ? 1 : 0);
         send(sock, msg, n, 0);
     }
+    web.state(Json().str("phase", "closed").str("text", "The remote on the Mac was closed").text());
+    if (web.here()) SDL_Delay(150);   // for it to get there
+    web.stop();
     net_run = false;
     net.join();
     close(sock);
@@ -1957,6 +2115,7 @@ int main(int argc, char** argv) {
     video.stop();
     if (tex) SDL_DestroyTexture(tex);
     if (map_tex) SDL_DestroyTexture(map_tex);
+    if (web_tex) SDL_DestroyTexture(web_tex);
     for (CachedTexture* t : {&hud_t, &stats_t, &help_t, &wheels_t, &panel_t, &info_t, &waiting_t})
         t->destroy();
     SDL_DestroyRenderer(ren);

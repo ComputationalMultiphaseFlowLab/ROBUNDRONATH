@@ -50,3 +50,12 @@ chenxiaoqino/udp-image-streaming). It is built on open-source libraries such as
 [Practical C++ Sockets](http://cs.ecs.baylor.edu/~donahoo/practical/CSockets/practical/) and
 [OpenCV](http://opencv.org/); please refer to their original licenses (GPL/BSD). That streaming
 code was published under the MIT License.
+
+## iPad app
+
+The remote's controls, panel and video on an iPad, as a web app that `rc_remote3` serves over the local network (nothing goes to a remote server; the Mac does all the computing). Needs `brew install boost openssl@3` when building.
+
+1. Once: `tools/ipad_cert.sh`, then follow the steps it prints (AirDrop the certificate to the iPad, trust it, add the page to the Home Screen).
+2. Run `./rc_remote3.exe`. It prints the app's address and a pairing code, asked for once per iPad.
+
+The Mac's keys and gamepad win over the iPad's drive stick. ROBU stops when the iPad goes silent for 0.3 s or the app is closed. `ROBU_IPAD=0` keeps the app off.
