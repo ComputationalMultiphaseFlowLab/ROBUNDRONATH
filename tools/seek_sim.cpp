@@ -163,7 +163,7 @@ struct Tele { unsigned at, ms, pings, ping_t; double cm; long el, er; int pan, t
 // 20261227_135715: one stall at 305.8 s, against a chair leg); RCBot3 reports a powered wheel with no edges for 800 ms
 double STALL_P = 0.6;
 // RCBot3's motor ramp in brain mode (SIM_RAMP_OLD=1: as before, 300 start and 3000 PWM/s up)
-double RAMP_START = 270, RAMP_UP_STRAIGHT = 300, RAMP_UP_SPIN = 1000;
+double RAMP_START = 290, RAMP_UP_STRAIGHT = 300, RAMP_UP_SPIN = 1000;
 // "with Mickey" (code 7) this near the doll (cm, from ROBU's edge) is a true arrival: ARRIVED came at the doll
 // filling the view (~40 cm); PURSUE holds ~65 cm off (with Mickey within SEEK_PURSUE_GO_CM)
 const double ARRIVE_TRUE_CM = 100;
@@ -263,7 +263,7 @@ struct Robu {
         head_rate = max(fabs(cam - p0), fabs(tilt - t0)) / DT;
         pan_rate = (cam - p0) / DT;
         if (fabs(cam - still_pan) > 0.05 || fabs(tilt - still_tilt) > 0.05) { still_pan = cam; still_tilt = tilt; head_still_since = now; }
-        // motors, ramping as RCBot3 in brain mode (from 270; up 300 PWM/s ahead or back, 1000 spinning; 8000 down)
+        // motors, ramping as RCBot3 in brain mode (from 290; up 300 PWM/s ahead or back, 1000 spinning; 8000 down)
         double want = tdir ? tspeed : 0;
         if (cur_dir != tdir) {
             if (cur_pwm > RAMP_START) cur_pwm -= 8000 * DT;

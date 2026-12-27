@@ -146,13 +146,14 @@ static const int WHEEL_TAIL_MS   = 1000; // ... and this long after a stop (coas
 static const int WHEEL_BATCH     = 10;   // samples per packet (a packet stays under 512 bytes)
 static const int SYSTEM_MS     = 1000;
 static const int STALL_MS      = 800;    // a wheel powered this long without an encoder edge: stalled   // ROBU's Pi: CPU, RAM, temperature, power, Wi-Fi
-static const double PWM_MIN    = 270;    // the lowest power used (the range 270-500): ramps start and end here
+static const double PWM_MIN    = 270;    // the lowest power used (remote control: 270-500): ramps start and end here
 static const double RAMP_UP    = 3000;   // PWM units per second (300 -> 1024 in about 0.25 s)
 static const double RAMP_DOWN  = 8000;   // PWM units per second
 // the remote's brain (Find Mickey, obstacle avoidance) driving ahead or back: a gentle start, from the lowest power
-// up to the set speed (270 -> 470 in ~0.65 s), the straight lock (the learned wheel ratios) holding all the way;
-// its spins a little gentler too. Stopping stays quick
-static const double BRAIN_PWM_START = PWM_MIN;
+// up to the set speed (290 -> 470 in ~0.6 s), the straight lock (the learned wheel ratios) holding all the way;
+// its spins a little gentler too. Stopping stays quick. It never drives below BRAIN_PWM_MIN
+static const double BRAIN_PWM_MIN   = 290;
+static const double BRAIN_PWM_START = BRAIN_PWM_MIN;
 static const double BRAIN_RAMP_UP   = 300;    // PWM units per second, driving ahead or back
 static const double BRAIN_SPIN_RAMP_UP = 1000;   // spinning
 static const int MAX_BALANCE   = WHEEL_BALANCE_MAX;      // the remote's balance: steps of 5 PWM
@@ -807,6 +808,7 @@ int main(int argc, char** argv)
 
 		// ramping
 		double want_pwm = target_dir ? target_speed : 0;
+		if (brain_on && target_dir && want_pwm < BRAIN_PWM_MIN) want_pwm = BRAIN_PWM_MIN;   // (automatic: 290 at least)
 		if (cur_dir != target_dir) {
 			if (cur_pwm > PWM_MIN) {
 				cur_pwm -= RAMP_DOWN * dt;            // slow down before stopping or turning round
