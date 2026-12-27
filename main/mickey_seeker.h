@@ -221,12 +221,13 @@ static bool           SEEK_GOAL_COMMIT  = false;
 // PURSUE (see above); false: ALIGN, APPROACH and ARRIVED as before (simulator SIM_PURSUE=0)
 static bool           SEEK_PURSUE       = true;
 static bool           SEEK_LOOK_ASIDE   = true;   // a look-only goal still unseen after the look: set aside (simulator knob)
-static const double   SEEK_PURSUE_TURN_DEG = 25;    // near and still, the doll further aside than this ...
+static const double   SEEK_PURSUE_TURN_DEG = 8;     // near and still, the doll further aside than this (in the picture) ...
 static const unsigned SEEK_PURSUE_TURN_MS = 200;    // ... this long: ROBU spins toward it (the head stays on it)
-static const double   SEEK_PURSUE_AHEAD_DEG = 12;   // ROBU drives only with the doll (the head) within this of ahead
-static const double   SEEK_PURSUE_GO_CM = 85, SEEK_PURSUE_HOLD_CM = 65;   // drive beyond GO, until HOLD
+static const double   SEEK_PURSUE_AHEAD_DEG = 8;    // ROBU drives only with the doll within this of the picture's middle
+static const double   SEEK_PURSUE_GO_CM = 85, SEEK_PURSUE_HOLD_CM = 65;   // drive beyond GO, until HOLD (close: the doll large in the picture)
 static const double   SEEK_PURSUE_CARRIER_GO_CM = 130, SEEK_PURSUE_CARRIER_HOLD_CM = 100;   // a person: further off
 static const unsigned SEEK_PURSUE_BLIND_MS = 500;   // the doll unseen this long: no driving (turning still)
+static const double   SEEK_PURSUE_NEAR_CLEAR_CM = 20;   // the bumper stops this far short of the doll
 static const double   SEEK_PURSUE_BUMP_CLEAR_CM = 40;   // the map's bumper ignores walls this near the doll
 static const int      SEEK_PURSUE_VEER = 4;          // a wall on the map at one side just ahead: veer this many balance steps,
 static const double   SEEK_PURSUE_VEER_CM = 18;      // unless it is this close (then DETOUR)
@@ -243,7 +244,9 @@ static const int      SEEK_OBS_N = 24;           // the last this many
 static const double   SEEK_OBS_AHEAD_CM = 45;    // following the doll: none this far ahead, across ROBU's width
 static const double   SEEK_OBS_HALF_CM = 15;     //   (half its width, and some)
 static const double   SEEK_OBS_MID_CM = 5;       //   (its middle lane)
-static const unsigned SEEK_PURSUE_HEAD_MS = 150;   // the head straight ahead this long before ROBU moves
+static const unsigned SEEK_PURSUE_HEAD_MS = 150;
+static const double   SEEK_PURSUE_STEER_BAND_DEG = 2;   // driving after the doll: steered toward the picture's middle past this
+static const double   SEEK_PURSUE_STEER_DEG = 2;        // ... one balance step per this many degrees   // the head straight ahead this long before ROBU moves
 static const unsigned SEEK_PURSUE_UNSEEN_MS = 700;   // still, the doll not in the picture this long: turn to where it is reckoned
 static const unsigned SEEK_PURSUE_RECKON_MS = 30000; // gone round something: back toward where the doll was reckoned, if this recent   // driving and stopping alternate no faster than this   // lost while following: the head searches this long first
 static const double   SEEK_SONAR_TILT_MAX = 97;      // the head tilted down further: the sonar hears the floor
@@ -768,11 +771,12 @@ public:
             lock = av_.dir == 1 || av_.dir == 4;   // straight on the wheel calibration; its balance steers
             if (av_.goal != av_goal_) { av_goal_ = av_.goal; goal++; }   // each of its steps one of ours
             unsigned min_ms = st_ == ROAM ? SEEK_ROAM_MIN_MS : SEEK_DETOUR_MIN_MS;
-            if (st_ == DETOUR && detour_pursuit_ && v_.verified && now - pursue_detour_end_ > SEEK_PURSUE_DETOUR_AGAIN_MS)
+            if (st_ == DETOUR && detour_pursuit_ && v_.verified &&
+                (now - pursue_detour_end_ > SEEK_PURSUE_DETOUR_AGAIN_MS))
                 min_ms = SEEK_PURSUE_DETOUR_MS;   // the doll it was after (not again soon: round it properly then)
             if (in_state >= min_ms && confirmed(now)) {
                 av_.stop("Mickey seen");
-                if (st_ == DETOUR && detour_pursuit_) pursue_detour_end_ = now;
+                if (st_ == DETOUR && detour_pursuit_) { pursue_detour_end2_ = pursue_detour_end_; pursue_detour_end_ = now; }
                 say("Mickey seen%s\n", st_ == DETOUR ? " again" : "");
                 rest(N_DECIDE, now);
             } else if (st_ == ROAM && in_state >= min_ms && hint(now)) {
@@ -882,7 +886,7 @@ private:
     int pending_ = 0;            // PURSUE: a move waiting for the head to be straight ahead: 1 drive, 2 spin
     double pending_tilt_ = 90;   // this telemetry's reading is fresh and from a head about level (not the floor)
     double head_tilt() const { return head_mine_ ? sent_tilt_ : v_.head_tilt; }
-    unsigned pursue_t_ = 0, stall_at_ = 0, pursue_detour_end_ = 0, ahead_clear_t_ = 0;
+    unsigned pursue_t_ = 0, stall_at_ = 0, pursue_detour_end_ = 0, pursue_detour_end2_ = 0, ahead_clear_t_ = 0;
 
     void say(const char* fmt, ...) const {
         char text[600];
@@ -1352,23 +1356,24 @@ private:
             stop_drive(now);   // drifted aside: stop, look, turn
             return;
         }
-        // the map's bumper, across ROBU's width: its middle not where the sonar has just read clear well past it
-        // (the map drifts: a phantom wall there held ROBU in the simulator); the sides always (door jambs and chair
-        // legs at the sides are what ROBU drives into). One side only, not yet close: veer away from it, slowly;
-        // else round it (DETOUR)
+        // what is in the way: the floor map's bumper across ROBU's width, and what was really close lately (the
+        // sonar, a stall, the floor camera's stop: obs_lanes); the middle not where the sonar reads clear well past
+        // it. Something at one side, not yet close: a veer away from it, slowly; close, the middle, or both sides:
+        // round it (DETOUR; the simulator: veering past what is close at the side ran into it)
         bool sonar_clear = ahead_clear_t_ && now - ahead_clear_t_ < 600;
-        bool check = go_on && (d < 0 || d > SEEK_MAP_BUMP_CM + SEEK_PURSUE_BUMP_CLEAR_CM);
-        int lanes = check ? map_.lanes_blocked(x_, y_, heading_, SEEK_MAP_BUMP_CM) : 0;
-        int near_lanes = lanes ? map_.lanes_blocked(x_, y_, heading_, SEEK_PURSUE_VEER_CM) : 0;
-        if (check) {   // what was close lately, too (the middle not where the sonar reads clear now)
-            int ol = obs_lanes(std::min(SEEK_OBS_AHEAD_CM, d < 0 ? 1e9 : d - SEEK_PURSUE_BUMP_CLEAR_CM), now);
-            lanes |= ol;
-            near_lanes |= ol & obs_lanes(SEEK_PURSUE_VEER_CM + 10, now);
-        }
-        if (sonar_clear) { lanes &= ~2; near_lanes &= ~2; }
+        // (short of the doll: it and what is next to it are on the map too; close to it, the bumper shorter)
+        double reach = d < 0 ? SEEK_MAP_BUMP_CM : std::min(SEEK_MAP_BUMP_CM, d - SEEK_PURSUE_NEAR_CLEAR_CM);
+        bool check = go_on && reach >= 15;
+        int lanes = check ? map_.lanes_blocked(x_, y_, heading_, reach) : 0;
+        int near_lanes = lanes ? map_.lanes_blocked(x_, y_, heading_, std::min(reach, SEEK_PURSUE_VEER_CM)) : 0;
+        int real_near = check ? obs_lanes(std::min(reach, SEEK_PURSUE_VEER_CM + 10), now) : 0;   // (close at the side, and real)
+        if (check) lanes |= obs_lanes(std::min(SEEK_OBS_AHEAD_CM, d < 0 ? 1e9 : d - SEEK_PURSUE_NEAR_CLEAR_CM), now);
+        if (sonar_clear) { lanes &= ~2; near_lanes &= ~2; real_near &= ~2; }
+        bool side_near = near_lanes || (real_near & (lanes == 1 || lanes == 4 ? lanes : 0));   // (close: round it)
         int veer = 0;
-        if (!near_lanes && lanes == 1) veer = -SEEK_PURSUE_VEER;        // the right side: to the left (the right wheel faster)
-        else if (!near_lanes && lanes == 4) veer = SEEK_PURSUE_VEER;    // the left side: to the right
+        bool slow = false;
+        if (lanes == 1 && !side_near) veer = -SEEK_PURSUE_VEER;        // the right side: to the left (the right wheel faster)
+        else if (lanes == 4 && !side_near) veer = SEEK_PURSUE_VEER;    // the left side: to the right
         else if (lanes) {
             say("a wall on the floor map just ahead (Mickey %.0f cm): going round it\n", d);
             detour_pursuit_ = true;
@@ -1380,11 +1385,13 @@ private:
         lock = true;
         double e = d < 0 ? 100 : d - hold;
         speed = e > 150 ? SEEK_FAST_POWER : e > 50 ? SEEK_MID_POWER : SEEK_SLOW_POWER;
-        double band = d >= 0 && d < SEEK_MID_CM ? SEEK_STEER_BAND_CLOSE_DEG : SEEK_STEER_BAND_DEG;
+        // the doll kept in the middle of the picture (2026-12-27: held 15 degrees aside for half a minute)
+        double band = SEEK_PURSUE_STEER_BAND_DEG;
         double eb = fabs(b) <= band ? 0 : b - (b > 0 ? band : -band);
-        int want = -(int)lround(eb / SEEK_STEER_DEG);   // + : the left wheel faster: toward the right
+        int want = -(int)lround(eb / SEEK_PURSUE_STEER_DEG);   // + : the left wheel faster: toward the right
         want = want < -SEEK_STEER_MAX ? -SEEK_STEER_MAX : want > SEEK_STEER_MAX ? SEEK_STEER_MAX : want;
         if (veer) { want = veer; speed = SEEK_SLOW_POWER; }
+        if (slow) speed = SEEK_SLOW_POWER;
         if (want != balance && now - steer_at_ >= SEEK_STEER_STEP_MS) {
             balance += want > balance ? 1 : -1;
             steer_at_ = now;

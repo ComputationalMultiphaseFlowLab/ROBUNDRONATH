@@ -975,6 +975,230 @@ P5 & Floor tests & Two rooms and the hall. Tape crosses on the floor at
 \end{itemize}
 
 \clearpage
+\section{Future implementation: voice control and an iPad app}
+\label{sec:future}
+
+\textbf{Status: planned, nothing built yet.} The work is in three phases,
+in this order, each finished and tested before the next starts:
+\begin{enumerate}
+  \item \textbf{Phase A: voice control on the Mac}
+    (Section~\ref{sec:voice}). Spoken commands in the present remote,
+    \texttt{rc\_remote3}.
+  \item \textbf{Phase B: the iPad app, without voice}
+    (Section~\ref{sec:ipad}). The Mac remote's interface and features on an
+    iPad, with all the computing still on the Mac.
+  \item \textbf{Phase C: voice control in the iPad app}
+    (Section~\ref{sec:ipad-voice}). The iPad's microphone feeds the voice
+    control built in Phase A.
+\end{enumerate}
+
+\paragraph{Rule for all phases.} Sound, video and commands never go to a
+remote server. They stay on the Mac, the iPad and ROBU, on the local
+network, and everything works without an internet connection. No sound is
+saved.
+
+\subsection{Phase A: voice control on the Mac}
+\label{sec:voice}
+
+The operator speaks short
+commands to the Mac (``Robu, forward'', ``stop'', ``Robu, find Mickey'') and
+the remote, \texttt{rc\_remote3}, carries them out as if a key had been
+pressed. The keyboard and gamepad keep working as before.
+
+\subsubsection{How it would work}
+
+\begin{itemize}
+  \item \textbf{Listening on the Mac.} The Mac's microphone feeds Apple's
+    Speech framework. RCBot3 on ROBU does not change.
+  \item \textbf{Same path as the keys.} A recognised phrase calls the
+    functions the keys and the gamepad already call, so the limits on speed
+    and camera angle, and RCBot3's watchdog, apply to voice too.
+  \item \textbf{No internet.} The recogniser is set to on-device only, so
+    no audio leaves the Mac. macOS may need to download the speech model for
+    the language once. The remote still needs the local network to reach
+    ROBU: the Wi-Fi router on, but no internet connection.
+  \item \textbf{Fallback.} If Apple's recogniser proves unsuitable, Vosk or
+    whisper.cpp also run offline, at the cost of a library and a model file.
+\end{itemize}
+
+\subsubsection{Commands}
+
+Every command except ``stop'' starts with the wake word ``Robu''. The
+recogniser may not know the name, so close spellings (``robo'', ``robot'')
+count too.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{p{6.2cm}p{9.6cm}}
+\toprule
+Phrase & Effect \\
+\midrule
+``stop'', ``halt'' (no wake word needed) & Stops the wheels; turns off Find
+  Mickey and obstacle avoidance \\
+``forward'', ``back'' & Drives for about 1\,s, then stops \\
+``left'', ``right'' & Turns briefly, then stops \\
+``faster'', ``slower'' & Speed $\pm25$, within the present limits \\
+``find Mickey'', ``find Mickey off'' & Find Mickey on, off \\
+``follow Mickey'', ``follow Mickey off'' & Follow Mickey on, off \\
+``avoid obstacles'', ``avoid obstacles off'' & Obstacle avoidance on, off \\
+``camera on'', ``camera off'' & Video on, off \\
+``look left / right / up / down'', ``centre'' & Moves the camera; looks
+  straight ahead \\
+\bottomrule
+\end{tabular}
+\caption{Planned voice commands.}
+\label{tab:voice-commands}
+\end{table}
+
+Restarting ROBU and shutting it down stay on the buttons, so that a misheard
+word cannot power it off.
+
+\subsubsection{Safety}
+
+\begin{itemize}
+  \item \emph{Timed moves}: voice never starts open-ended manual driving.
+  \item \emph{Hands win}: a drive key or a stick cancels a voice move at
+    once.
+  \item \emph{Lost link}: a voice move is cancelled, and not resumed when
+    the link returns.
+  \item \emph{Not an emergency stop}: recognising speech takes time, so the
+    gamepad stays within reach.
+\end{itemize}
+
+\subsubsection{Steps}
+
+Each step is tested before the next starts (Table~\ref{tab:voice-plan}).
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{p{0.6cm}p{7.4cm}p{7.4cm}}
+\toprule
+& What & Done when \\
+\midrule
+V1 & Microphone test: a small program that only prints what it hears &
+  macOS grants a program started from a terminal the microphone and speech
+  recognition; it works with the internet disconnected; the delay, and
+  hearing over ROBU's motors, are measured and good enough \\
+V2 & Phrase matching: \texttt{main/voice\_commands.h}, text to command &
+  Tests pass without ROBU, including ordinary talk that must do nothing \\
+V3 & Listener: \texttt{main/voice\_input.mm}, in the background, handing
+  commands to the main loop & Video and driving are not slowed; the remote
+  still builds without it on other systems \\
+V4 & In the remote: off at start, key \texttt{t} turns it on and off; a
+  ``Voice'' chip on the panel with the last phrase heard; help text and
+  Makefile & Each phrase in Table~\ref{tab:voice-commands} prints the right
+  command, with nothing sent to ROBU \\
+V5 & Tests on ROBU: wheels off the floor first, then on the carpet & Every
+  command works; timed moves end by themselves; a key or stick cancels
+  them \\
+\bottomrule
+\end{tabular}
+\caption{Phase A: voice control on the Mac.}
+\label{tab:voice-plan}
+\end{table}
+
+\paragraph{Still to decide.}
+\begin{itemize}
+  \item \emph{Wake word or push-to-talk.} The wake word is proposed, because
+    it leaves the hands free. Holding a key to talk would give fewer false
+    triggers.
+  \item \emph{Length of a move.} About 1\,s is proposed. A spoken length
+    (``forward two seconds''), capped at 3\,s, could be added.
+\end{itemize}
+
+\subsection{Phase B: the iPad app, without voice}
+\label{sec:ipad}
+
+The iPad shows and sends; the Mac computes. ROBU still talks only to the
+Mac, and RCBot3 does not change:
+
+\begin{center}
+ROBU $\longleftrightarrow$ Mac (\texttt{rc\_remote3}, all the computing)
+$\longleftrightarrow$ iPad (screen and touch)
+\end{center}
+
+\begin{itemize}
+  \item \textbf{Mac to iPad}: the video with its overlays already drawn, the
+    panel's values and the floor map.
+  \item \textbf{iPad to Mac}: touches only, which call the functions the keys
+    and the gamepad already call.
+  \item \textbf{Form}: a web app that the Mac serves, put on the iPad's Home
+    Screen: its own icon, full screen, nothing to reinstall. The connection
+    is encrypted, which needs a certificate installed on the iPad once, and
+    a pairing code keeps other devices on the network out. A native app is
+    the fallback; it needs Xcode, and reinstalling every 7 days without a
+    paid Apple developer account.
+  \item \textbf{Needs}: the Mac on, awake and running the remote.
+\end{itemize}
+
+\subsubsection{Safety}
+
+\begin{itemize}
+  \item \emph{iPad lost}: RCBot3's watchdog would not notice, because the Mac
+    keeps sending. So the Mac has a watchdog of its own: no message from the
+    iPad for 300\,ms while it drives, and ROBU stops. Closing the app or
+    locking the iPad does the same.
+  \item \emph{Self-driving modes}: Find Mickey or obstacle avoidance started
+    from the iPad also ends when the iPad is lost.
+  \item \emph{The Mac wins}: its keys and gamepad always override the iPad.
+  \item \emph{Restart and shutdown} ask for confirmation.
+\end{itemize}
+
+\subsubsection{Steps}
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{p{0.6cm}p{7.4cm}p{7.4cm}}
+\toprule
+& What & Done when \\
+\midrule
+B1 & Connection and video, view only: the server in \texttt{rc\_remote3},
+  the certificate and the pairing code; video and live panel on the iPad. A
+  short trial of the iPad's microphone in the web app, for Phase C &
+  Video is smooth and its delay measured; the Mac remote is not slowed; web
+  app or native app decided \\
+B2 & Driving: drive stick (right), camera stick (left), speed, a large STOP;
+  the safety rules above & Every stop rule works without ROBU, then with its
+  wheels off the floor, then on the carpet \\
+B3 & The other features: Find Mickey, Follow Mickey, floor camera, obstacle
+  avoidance; camera, overlays, wheel balance, straight lock, recording; floor
+  map, system panel, help; restart and shutdown; the remote's start questions
+  & Everything in the Mac remote's help works from the iPad \\
+B4 & Floor test, including carrying the iPad out of Wi-Fi range & ROBU stops
+  by itself each time the iPad is lost \\
+\bottomrule
+\end{tabular}
+\caption{Phase B: the iPad app, without voice.}
+\label{tab:ipad-plan}
+\end{table}
+
+\subsection{Phase C: voice control in the iPad app}
+\label{sec:ipad-voice}
+
+The iPad sends its microphone's sound to the Mac, which recognises it with
+Phase A's recogniser. The commands (Table~\ref{tab:voice-commands}) and the
+safety rules are the same.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{p{0.6cm}p{7.4cm}p{7.4cm}}
+\toprule
+& What & Done when \\
+\midrule
+C1 & A hold-to-talk button; the sound goes to the Mac while it is held &
+  The Mac prints the phrases spoken into the iPad; the added delay is
+  measured \\
+C2 & Commands carried out; the last phrase heard shown on the iPad & Each
+  phrase works; losing the iPad cancels a voice move \\
+C3 & Tests on ROBU: wheels off the floor, then on the carpet & Commands work
+  with the internet disconnected and ROBU's motors running \\
+\bottomrule
+\end{tabular}
+\caption{Phase C: voice control in the iPad app.}
+\label{tab:ipad-voice-plan}
+\end{table}
+
+\clearpage
 \begin{thebibliography}{99}
 \bibitem{koopman1957} B.~O. Koopman, ``The theory of search. Part III: The
   optimum distribution of searching effort,'' \emph{Operations Research},
