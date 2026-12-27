@@ -47,12 +47,13 @@ static const double TURN_MATCH_MOTION_CM = 15;   // as turn_match.h (which needs
 using namespace std;
 
 // ---------------- the flat ----------------
-struct Seg { double x1, y1, x2, y2; };
+struct Seg { double x1, y1, x2, y2; bool thin = false; };   // thin: a leg or post (a box 6 cm or less a side)
 struct Room { string name; double x0, y0, x1, y1; };
 vector<Seg> walls;
 vector<Room> rooms;
 double mx = 0, my = 0;                       // Mickey (on the floor)
 const double SPECULAR_DEG = 40;              // the sonar hears a wall only within this of square on (or its corners)
+const double THIN_HEARD_CM = 25;             // ... and a thin leg only this close
 double ray(double x, double y, double a, bool sonar) {
     double best = 1e9, dx = cos(a), dy = sin(a);
     for (auto& s : walls) {
@@ -60,6 +61,7 @@ double ray(double x, double y, double a, bool sonar) {
         if (fabs(den) < 1e-12) continue;
         double t = ((s.x1 - x) * ey - (s.y1 - y) * ex) / den, u = ((s.x1 - x) * dy - (s.y1 - y) * dx) / den;
         if (!(t > 0 && u >= 0 && u <= 1) || t >= best) continue;
+        if (sonar && s.thin && t > THIN_HEARD_CM) continue;   // thin legs: the sonar misses them (the aquarium stand, 1445 s)
         if (sonar) {
             double len = hypot(ex, ey), inc = acos(min(1.0, fabs(dx * ey - dy * ex) / len)) * 180 / M_PI;
             double from_end = min(u, 1 - u) * len;
@@ -68,6 +70,33 @@ double ray(double x, double y, double a, bool sonar) {
         best = t;
     }
     return best >= 1e8 ? 1e9 : best;
+}
+// the floor camera (floor_vision.h on the remote): FLOOR_STRIPS strips across the view, each the range along the floor
+// to the nearest thing standing on it (-1 none within FLOOR_MAX_CM); the floor ends at the picture's bottom about
+// FLOOR_MIN_CM out. Ride 20261227_115203: calibrated and valid nearly always; nearest over the strips 24/29/108 cm
+// (p10/50/90), usually nearer than the sonar (it sees legs and walls met at a slant). Now and then a strip misses
+// (FLOOR_MISS) or finds a flat edge on the floor (a rug, a seam: FLOOR_FALSE)
+const int FLOOR_STRIPS = 32;
+const double FLOOR_HALF_DEG = 24.8, FLOOR_MAX_CM = 250, FLOOR_MIN_CM = 14, FLOOR_NOISE = 0.05;
+double FLOOR_MISS = 0.05, FLOOR_FALSE = 0.01;
+std::mt19937 frng;   // its own, so the rest of the run stays as it was
+int floor_view(double x, double y, double look, double* ang, double* rng_out) {
+    uniform_real_distribution<double> u(0, 1);
+    normal_distribution<double> nd(0, 1);
+    for (int i = 0; i < FLOOR_STRIPS; i++) {
+        double a = -FLOOR_HALF_DEG + (i + 0.5) * 2 * FLOOR_HALF_DEG / FLOOR_STRIPS, w = FLOOR_HALF_DEG / FLOOR_STRIPS;
+        double d = 1e9;
+        for (double o = -w * 0.8; o <= w * 0.81; o += w * 0.8) {
+            double b = look + (a + o) * M_PI / 180, r = ray(x, y, b, false);
+            d = min(d, r * cos((a + o) * M_PI / 180) / cos(a * M_PI / 180));
+        }
+        double r = d > FLOOR_MAX_CM ? -1 : max(FLOOR_MIN_CM, d * (1 + FLOOR_NOISE * nd(frng)));
+        if (u(frng) < FLOOR_MISS) r = -1;
+        if (u(frng) < FLOOR_FALSE) { double f = 30 + 170 * u(frng); if (r < 0 || f < r) r = f; }
+        ang[i] = a;
+        rng_out[i] = r;
+    }
+    return FLOOR_STRIPS;
 }
 bool blocked(double x0, double y0, double x1, double y1) {   // a wall or furniture between two points
     for (auto& s : walls) {
@@ -422,8 +451,9 @@ int main(int argc, char** argv) {
             istringstream ss(line); string k; ss >> k;
             if (k == "wall") { Seg s; ss >> s.x1 >> s.y1 >> s.x2 >> s.y2; walls.push_back(s); }
             else if (k == "box") { double x, y, w, h; ss >> x >> y >> w >> h;
-                walls.push_back({x, y, x + w, y}); walls.push_back({x + w, y, x + w, y + h});
-                walls.push_back({x + w, y + h, x, y + h}); walls.push_back({x, y + h, x, y}); }
+                bool th = w <= 6 && h <= 6;
+                walls.push_back({x, y, x + w, y, th}); walls.push_back({x + w, y, x + w, y + h, th});
+                walls.push_back({x + w, y + h, x, y + h, th}); walls.push_back({x, y + h, x, y, th}); }
             else if (k == "room") { Room r; ss >> r.name >> r.x0 >> r.y0 >> r.x1 >> r.y1; rooms.push_back(r); }
             else if (k == "robu") { ss >> robu.x >> robu.y >> start_h; }
             else if (k == "mickey") { ss >> mx >> my; }
@@ -437,6 +467,9 @@ int main(int argc, char** argv) {
     // decoys (SIM_DECOYS, default 2): the scenario's, else at random on open floor in its rooms, away from the
     // doll and the start; each a solid box
     drng.seed(seed * 15485863 + 11);
+    frng.seed(seed * 2654435761u + 5);
+    if (getenv("SIM_FLOOR_MISS")) FLOOR_MISS = atof(getenv("SIM_FLOOR_MISS"));
+    if (getenv("SIM_FLOOR_FALSE")) FLOOR_FALSE = atof(getenv("SIM_FLOOR_FALSE"));
     if (getenv("SIM_DECOY_P")) DECOY_P = atof(getenv("SIM_DECOY_P"));
     int n_decoys = getenv("SIM_DECOYS") ? atoi(getenv("SIM_DECOYS")) : 2;
     if ((int)decoys.size() > n_decoys) decoys.resize(n_decoys);
@@ -455,6 +488,17 @@ int main(int argc, char** argv) {
         walls.push_back({x + w, y + w, x, y + w}); walls.push_back({x, y + w, x, y});
     }
     bool verify_on = !getenv("SIM_VERIFY") || atoi(getenv("SIM_VERIFY")) != 0;
+#ifndef OLD_CODE
+    // the exit-finding and wall-crash knobs (the headers' defaults unless set)
+    auto envi = [](const char* k, long d) { const char* v = getenv(k); return v ? atol(v) : d; };
+    MAP_SEEN_KEEP_MS = (unsigned)envi("SIM_SEEN_KEEP_S", MAP_SEEN_KEEP_MS / 1000) * 1000;
+    MAP_OCC_KEEP_MS = (unsigned)envi("SIM_OCC_KEEP_S", MAP_OCC_KEEP_MS / 1000) * 1000;
+    MAP_GOAL_GAIN = envi("SIM_GOAL_GAIN", MAP_GOAL_GAIN) != 0;
+    SEEK_GOAL_COMMIT = envi("SIM_GOAL_COMMIT", SEEK_GOAL_COMMIT) != 0;
+    SEEK_FLOOR_MAP = envi("SIM_FLOOR_MAP", SEEK_FLOOR_MAP) != 0;
+    SEEK_CAM_STOP = envi("SIM_CAM_STOP", SEEK_CAM_STOP) != 0;
+    MAP_FLOOR_HIT = (int)envi("SIM_FLOOR_HIT", MAP_FLOOR_HIT);
+#endif
 
     // the remote
     Avoider avoider;
@@ -473,7 +517,17 @@ int main(int argc, char** argv) {
                  MickeySeeker::text(seeker.code()), avoider.code(), robu.sample, robu.cam);
         events.push_back({now / 1000.0, m});
     };
-    seeker.log = [&](const char* text) { string t(text); while (!t.empty() && t.back() == '\n') t.pop_back(); events.push_back({now / 1000.0, t}); };
+    auto truth_ahead = [&]() {   // the true room ahead in ROBU's corridor (cm from its centre), for the log
+        double best = 1e9;
+        for (double side = -16; side <= 16.1; side += 4) {
+            double ox = robu.x - side * sin(robu.th), oy = robu.y + side * cos(robu.th);
+            best = min(best, ray(ox, oy, robu.th, false));
+        }
+        return best;
+    };
+    seeker.log = [&](const char* text) { string t(text); while (!t.empty() && t.back() == '\n') t.pop_back();
+        if (t.find("floor camera") != string::npos || t.find("map just ahead") != string::npos) t += " [SIM: truly " + to_string((int)truth_ahead()) + " cm]";
+        events.push_back({now / 1000.0, t}); };
     avoider.log = [&](const char* text) { string t(text); while (!t.empty() && t.back() == '\n') t.pop_back(); events.push_back({now / 1000.0, "avoider: " + t}); };
     deque<Step> to_robu; deque<Tele> to_mac;
     exponential_distribution<double> wifi(1.0 / 7);
@@ -482,6 +536,10 @@ int main(int argc, char** argv) {
     unsigned search_seen = 0, reject_seen = 0, mac_pings = 0, last_tele_sent = 0, next_frame = 40;
     int last_done = -1;
     bool started = false, zoom_pending = false; cv::Rect zoom_roi; unsigned mickey_turn = 0;
+    unsigned body_moved_mac = 0;
+    int oracle = getenv("SIM_ORACLE") ? atoi(getenv("SIM_ORACLE")) : 0;   // the remote: ROBU last turned or backed up (its telemetry's dir)
+    bool floor_on = !getenv("SIM_FLOOR") || atoi(getenv("SIM_FLOOR")) != 0;
+    long floor_frames = 0;
     deque<Pose> hist;
     // the turn check (turn_check.h), as the remote does it with ORB on the pictures: here the true camera
     // pose, its sideways shift as the spin swings it round (TC_CAM cm ahead of the wheels' axle) against the
@@ -525,6 +583,7 @@ int main(int argc, char** argv) {
     struct FloorSnap { double t, x, y, h; bool ok; double gx, gy, wx, wy; vector<int> cells; };
     vector<FloorSnap> fsnaps;
     double f_x0 = 0, f_y0 = 0, f_rot = 0, last_fsnap = -10;
+    vector<double> pose_err, head_err;
     double t_first_seen = -1, t_first_confirm = -1, t_arrive = -1, arrive_true_dist = -1;
     int false_confirms = 0; bool truth_vis_now = false, was_confirmed = false;
     int false_arrivals = 0, decoy_frames = 0, rejects_doll = 0; bool was_arrived = false;
@@ -560,8 +619,16 @@ int main(int argc, char** argv) {
                 seeker.start(mnow, t.ms);
                 f_x0 = robu.x; f_y0 = robu.y; f_rot = robu.th * 180 / M_PI - seeker.heading_;
             }
+            if (t.dir >= 2) body_moved_mac = mnow;
             bool f = t.pings != mac_pings; mac_pings = t.pings;
             if (t.done >= 0 && t.done != last_done) { last_done = t.done; seeker.robu_done(t.done, t.why, mnow, t.ms); }
+            if (oracle && started) {   // SIM_ORACLE: the seeker told its true heading (1) or place too (2)
+                seeker.heading_ = robu.th * 180 / M_PI - f_rot;
+                if (oracle >= 2) {
+                    double r = -f_rot * M_PI / 180, dx = robu.x - f_x0, dy = robu.y - f_y0;
+                    seeker.x_ = dx * cos(r) - dy * sin(r); seeker.y_ = dx * sin(r) + dy * cos(r);
+                }
+            }
             seeker.step(mnow, t.ms, f, t.cm, t.ping_t, t.el, t.er, t.pan, t.dir);
             bool seek = seeker.on();
             to_robu.push_back({now + delay(), seek ? seeker.goal : -1, seeker.dir, seeker.speed, seeker.balance, seeker.pan, seeker.tilt,
@@ -638,6 +705,25 @@ int main(int argc, char** argv) {
 #endif
             seeker.view(v);
             if (seeker.on() && seeker.owns_head()) { rpan = seeker.pan; rtilt = seeker.tilt; }
+            // the floor camera, as the remote: calibrated; to obstacle avoidance (and Find Mickey) only from a head
+            // held level and still VISION_STILL_MS, ROBU not turning or backing up meanwhile
+            if (floor_on && p) {
+                unsigned rnow = now + ROBU0;
+                avoider.camera_learning(rnow, false);
+                bool level = fabs(robu.tilt - 90) <= 1;
+                bool still = now - robu.head_still_since >= (unsigned)VISION_STILL_MS && mnow - body_moved_mac >= (unsigned)VISION_STILL_MS;
+                double fa[64], fr[64];
+                int nf = 0;
+                if (level && still) nf = floor_view(p->x, p->y, p->th + (p->pan - 90) * M_PI / 180, fa, fr);
+                if (avoider.on()) {
+                    avoider.vision_seen(rnow);
+                    if (nf) avoider.vision(rnow, robu.cam, fa, fr, nf);
+                }
+#ifndef OLD_CODE
+                if (nf) seeker.camera_floor(mnow, robu.cam, fa, fr, nf);
+#endif
+                if (nf) floor_frames++;
+            }
             if (tc_on && seeker.on() && p && seeker.wheels_still_ms(mnow) >= TURN_CHECK_STILL_MS) {
                 bool st = true;   // the body and the head still the last TURN_CHECK_STILL_MS before the picture
                 for (auto& h : hist)
@@ -707,6 +793,11 @@ int main(int argc, char** argv) {
             if (room_path.empty() || room_path.back().second != rm) room_path.push_back({now / 1000.0, rm});
             if (now / 1000.0 - last_rec >= 0.1) {
                 last_rec = now / 1000.0;
+                if (started) {   // the seeker's place, in the world: how far off it has drifted (and its heading)
+                    double r = f_rot * M_PI / 180, ex = f_x0 + seeker.x_ * cos(r) - seeker.y_ * sin(r), ey = f_y0 + seeker.x_ * sin(r) + seeker.y_ * cos(r);
+                    pose_err.push_back(hypot(ex - robu.x, ey - robu.y));
+                    head_err.push_back(fabs(remainder(robu.th * 180 / M_PI - f_rot - seeker.heading_, 360.0)));
+                }
                 rec.push_back({now / 1000.0, robu.x, robu.y, robu.th * 180 / M_PI, (int)lround(robu.cam), (int)lround(robu.tilt), code,
                                avoider.code(), truth_vis_now, follow.seen(mac(now), SEEK_SEEN_MS), robu.sample, follow.distance_cm()});
             }
@@ -762,19 +853,20 @@ int main(int argc, char** argv) {
     }
     sort(first_err.begin(), first_err.end());
     auto pct = [&](double q) { return first_err.empty() ? -1.0 : first_err[min(first_err.size() - 1, (size_t)(q * first_err.size()))]; };
+    auto qv = [](vector<double> v, double q) { if (v.empty()) return -1.0; sort(v.begin(), v.end()); return v[min(v.size() - 1, (size_t)(q * v.size()))]; };
     FILE* o = fopen(argv[3], "w");
     fprintf(o, "{\"scenario\":\"%s\",\"seed\":%d,\"max_s\":%.0f,\"detector_scale\":%.2f,\n", esc(argv[1]).c_str(), seed, T, DET_SCALE);
     fprintf(o, "\"result\":{\"found\":%s,\"t_first_seen\":%.1f,\"t_first_confirm\":%.1f,\"t_arrive\":%.1f,\"arrive_dist_cm\":%.0f,"
                "\"collisions\":%d,\"doll_touches\":%d,\"false_sightings\":%d,\"travelled_m\":%.1f,\"sim_s\":%.1f,\"detect_rate\":%.3f,\"explore_legs\":%d,\"look_behind\":%d,\"turn_checks\":%d,\"turn_fixes\":%d,"
                "\"false_arrivals\":%d,\"rejects\":%d,\"rejects_doll\":%d,\"decoys\":%d,\"decoy_frames\":%d,"
                "\"tc_moments_same\":%d,\"tc_moments_same_ok\":%d,\"tc_moments_moved\":%d,\"tc_moments_moved_ok\":%d,"
-               "\"tc_first_err\":[%.1f,%.1f,%.1f]},\n",
+               "\"tc_first_err\":[%.1f,%.1f,%.1f],\"floor_frames\":%ld,\"pose_err\":[%.0f,%.0f],\"head_err\":[%.0f,%.0f]},\n",
             found_it ? "true" : "false", t_first_seen, t_first_confirm, t_arrive, arrive_true_dist, robu.hits, robu.doll_touches, false_confirms,
             robu.travelled / 100, now / 1000.0, visible_frames ? (double)detected_frames / visible_frames : 0.0,
             (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("exploring") != string::npos; }),
             (int)count_if(events.begin(), events.end(), [](const Ev& e) { return e.text.find("look behind") != string::npos; }), tc.tried, tc.fixed,
             false_arrivals, REJECTS, rejects_doll, (int)decoys.size(), decoy_frames, ms_same, ms_same_ok, ms_moved, ms_moved_ok,
-            pct(0.5), pct(0.75), pct(0.9));
+            pct(0.5), pct(0.75), pct(0.9), floor_frames, qv(pose_err, 0.5), qv(pose_err, 0.9), qv(head_err, 0.5), qv(head_err, 0.9));
     fprintf(o, "\"time_in\":{");
     bool first = true;
     for (auto& kv : time_in) { fprintf(o, "%s\"%s\":%.1f", first ? "" : ",", MickeySeeker::text(kv.first), kv.second); first = false; }

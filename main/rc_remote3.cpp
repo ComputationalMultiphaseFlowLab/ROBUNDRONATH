@@ -1426,22 +1426,24 @@ int main(int argc, char** argv) {
                     }
                     // to obstacle avoidance (here): only from a head held still and level, ROBU not
                     // turning or backing up (the frame is about 0.2 s old when it is analysed)
+                    // (and to Find Mickey: its floor map, and its straight legs stop short of what it shows)
                     if (floor_cal.ok() && floor_res.valid) {
                         std::lock_guard<std::mutex> lock(av_mutex);
+                        bool use = level && still >= (unsigned)VISION_STILL_MS && now - body_moved_at >= (unsigned)VISION_STILL_MS;
+                        double ang[64], rng[64];
+                        int nv = 0;
+                        if (use)
+                            for (const FloorColumn& c : floor_res.cols) {
+                                if (nv >= 64) break;
+                                ang[nv] = c.angle;
+                                rng[nv++] = c.range;
+                            }
                         if (avoider.on()) {
                             unsigned rnow = robu_clock + (now - robu_clock_at);
                             avoider.vision_seen(rnow);
-                            if (level && still >= (unsigned)VISION_STILL_MS && now - body_moved_at >= (unsigned)VISION_STILL_MS) {
-                                double ang[64], rng[64];
-                                int nv = 0;
-                                for (const FloorColumn& c : floor_res.cols) {
-                                    if (nv >= 64) break;
-                                    ang[nv] = c.angle;
-                                    rng[nv++] = c.range;
-                                }
-                                avoider.vision(rnow, robu_pan, ang, rng, nv);
-                            }
+                            if (nv) avoider.vision(rnow, robu_pan, ang, rng, nv);
                         }
+                        if (nv && seeker.on()) seeker.camera_floor(now, robu_pan, ang, rng, nv);
                     }
                     double nearest = -1;
                     for (const FloorColumn& c : floor_res.cols)

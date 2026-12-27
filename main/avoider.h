@@ -174,6 +174,7 @@ public:
     void camera_learning(unsigned now, bool learning) { learning_t = now; learning_now = learning; }
     // a camera floor message arrived (used or not): camera views are worth waiting for in scans
     void vision_seen(unsigned now) { vision_link = now; }
+    double edge_rate() const { return rate_edges; }   // edges/s, both wheels averaged (its odometry)
     // camera floor distances from a still head at head_pan: angle (degrees from the camera's
     // axis, left +) and range (cm) of the nearest thing on the floor in each strip of the picture
     void vision(unsigned now, double head_pan, const double* ang, const double* rng, int n)

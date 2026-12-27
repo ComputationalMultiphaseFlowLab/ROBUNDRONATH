@@ -189,6 +189,27 @@ static const double   SEEK_MAP_BUMP_PAST_CM = 10;
 static const double   SEEK_MAP_BUMP_SHORT_CM = 25;
 static const double   SEEK_MAP_ASIDE_CM = 60;
 static const unsigned SEEK_MAP_ASIDE_MS = 60000;
+// the floor camera (rc_remote3: as obstacle avoidance gets it, from a head held level and still): onto the floor map
+// at most every SEEK_FLOOR_MAP_MS (SEEK_FLOOR_MAP), and a straight leg stops short of what it shows in ROBU's way
+// (SEEK_CAM_STOP): room under SEEK_CAM_STOP_CM + SEEK_CAM_REACT_S x speed, in a corridor SEEK_CAM_HALF_CM either side.
+// Ride 20261227_115203: the sonar missed the aquarium stand's legs and walls met at a slant, and ROBU drove into them.
+// Two views running must agree (a flat edge on the floor shows in one), and on a leg only what is before its end counts.
+// (Not const: seek_sim tries them off)
+static bool           SEEK_FLOOR_MAP    = true;
+static bool           SEEK_CAM_STOP     = true;
+static const unsigned SEEK_FLOOR_MAP_MS = 300;
+static const double   SEEK_CAM_STOP_CM  = 22;
+static const double   SEEK_CAM_REACT_S  = 0.35;
+static const double   SEEK_CAM_HALF_CM  = 16;
+static const double   SEEK_CAM_LAG_S    = 0.3;   // the frame's age when analysed: ROBU has come closer since
+static const unsigned SEEK_CAM_FRESH_MS = 400;
+// a goal on the floor map is kept over legs (SEEK_GOAL_COMMIT) until ROBU is within SEEK_GOAL_NEAR_CM of it, it is seen,
+// a leg toward it is stopped by the map's bumper, or after SEEK_GOAL_LEGS legs; else each leg's end gives its goal up.
+// Off: in seek_sim it found less (69/240 door runs, 99 without): the encoders drift, and a far goal kept is chased on a
+// map that has turned under it
+static bool           SEEK_GOAL_COMMIT  = false;
+static const int      SEEK_GOAL_LEGS    = 4;
+static const double   SEEK_GOAL_NEAR_CM = 100;
 static const double   SEEK_MOVED_DEG    = 8;     // there, the doll's direction moving this much ...
 static const unsigned SEEK_MOVED_MS     = 800;   // ... within this long before it left the view (or its size
 static const double   SEEK_MOVED_FILL   = 1.6;   // changing this many times): carried away, not too close
@@ -259,6 +280,28 @@ public:
     unsigned wheels_still_ms(unsigned now) const { return now - last_edge_; }
     // the turn check (turn_check.h): the camera says ROBU's heading is off by -d degrees
     void correct_heading(double d) { heading_ += d; }
+    // the floor camera's distances from a head held level and still: per strip, ang (degrees from the camera's axis,
+    // left +) and rng (cm along the floor to the nearest thing on it, -1 none seen)
+    void camera_floor(unsigned now, double head_pan, const double* ang, const double* rng, int n) {
+        if (st_ == OFF || n <= 0) return;
+        bool turning = (motion_ == 2 || motion_ == 3 || motion_ == 4) && now - last_edge_ < 150;
+        if (turning) return;
+        if (SEEK_FLOOR_MAP && now - floor_map_at_ >= SEEK_FLOOR_MAP_MS) {
+            floor_map_at_ = now;
+            map_.camera(x_, y_, heading_ + head_pan - 90, ang, rng, n);
+        }
+        if (fabs(head_pan - 90) >= 2) return;
+        double room = 1e9;   // ahead, in ROBU's way
+        for (int i = 0; i < n; i++) {
+            if (rng[i] <= 0) continue;
+            double off = ang[i] * M_PI / 180;
+            if (rng[i] * fabs(sin(off)) >= SEEK_CAM_HALF_CM) continue;
+            room = std::min(room, rng[i] * cos(off));
+        }
+        cam_near_n_ = room < 1e8 && fabs(room - cam_room_) < 15 ? cam_near_n_ + 1 : (room < 1e8 ? 1 : 0);   // views running that agree
+        cam_room_ = room;
+        cam_room_t_ = now ? now : 1;
+    }
     const ExploreMap& floor_map() const { return map_; }
     // the map as a picture (px x px, BGR): what has been looked at, ROBU, the goal, the doll
     void draw_map(cv::Mat& img, int px, unsigned now) const {
@@ -571,6 +614,14 @@ public:
             stop_cm = map_drive_ ? SEEK_MAP_STOP_CM : SEEK_HINT_STOP_CM;
             if (fabs(head - 90) < 5) mark_seen(heading_, now);
             if (in_state >= SEEK_ROAM_MIN_MS && confirmed(now)) { say("Mickey seen\n"); rest(N_DECIDE, now); }
+            else if (SEEK_CAM_STOP && cam_room_t_ && now - cam_room_t_ < SEEK_CAM_FRESH_MS && (int)(cam_room_t_ - since_) > 200 &&
+                     cam_near_n_ >= 2 && cam_room_ - cam_speed() * SEEK_CAM_LAG_S < SEEK_CAM_STOP_CM + SEEK_CAM_REACT_S * cam_speed() &&
+                     cam_room_ < hint_go_cm_ - (odo_mm_ - leg_mm_) / 10 + SEEK_CAM_STOP_CM) {   // (a wall past the leg's end: no)
+                say("the floor camera: something %.0f cm ahead: stopping\n", cam_room_);
+                cam_room_t_ = 0;
+                if (map_drive_) rest(N_LOOK, now);   // (on the map now: the next leg goes round it)
+                else rest(N_DETOUR, now);
+            }
             else if (map_.wall_ahead(x_, y_, heading_, map_drive_ ? std::min(SEEK_MAP_BUMP_CM, std::max(12.0, hint_go_cm_ -
                                      (odo_mm_ - leg_mm_) / 10 + SEEK_MAP_BUMP_PAST_CM)) : SEEK_MAP_BUMP_CM)) {
                 bool short_leg = (odo_mm_ - leg_mm_) / 10 < SEEK_MAP_BUMP_SHORT_CM;
@@ -661,6 +712,10 @@ private:
     int reject_n_ = 0;
     unsigned verify_wait_ = 0, rejected_t_ = 0;
     double leg_mm_ = 0;                   // odo_mm_ as the present straight leg began
+    unsigned floor_map_at_ = 0, cam_room_t_ = 0;   // the floor camera: onto the map last; its room ahead (cm), when
+    double cam_room_ = 1e9;
+    int cam_near_n_ = 0;
+    int goal_legs_ = 0;                   // legs toward the present map goal
     int bump_n_ = 0;                      // map legs stopped short by the map's bumper, running
     bool leg_bumped_ = false;             // ... the last one was
     // the floor map and ROBU's place on it (cm, from the encoders); the present goal; the doll's last place
@@ -1117,13 +1172,24 @@ private:
     bool map_explore(unsigned now) {
         if (!leg_bumped_) bump_n_ = 0;   // twice running only
         leg_bumped_ = false;
+        ExploreMap::Plan p;
         if (plan_.ok) {   // the last goal: reached or looked at by now; if still not seen, not again soon
             int gi, gj;
-            if (ExploreMap::cell(plan_.gx, plan_.gy, gi, gj)) map_.mark_tried(gi, gj, now);
+            bool have = ExploreMap::cell(plan_.gx, plan_.gy, gi, gj);
+            double gd = hypot(plan_.gx - x_, plan_.gy - y_);
+            if (SEEK_GOAL_COMMIT && have && !plan_.look_only && !leg_bumped_ && gd >= SEEK_GOAL_NEAR_CM &&
+                goal_legs_ + 1 < SEEK_GOAL_LEGS && !map_.is_seen(gi, gj, now) && !escaped_at_recent(now)) {
+                p = map_.plan(x_, y_, now, plan_.gx, plan_.gy);   // on toward it
+                if (p.ok) {
+                    p.unseen = map_.unseen_around(gi, gj, now);
+                    p.look_only = gd < MAP_VIEW_CM * 0.8 && map_.clear_line(x_, y_, plan_.gx, plan_.gy);
+                    goal_legs_++;
+                }
+            }
+            if (!p.ok) { if (have) map_.mark_tried(gi, gj, now); goal_legs_ = 0; }
         }
-        ExploreMap::Plan p;
         Crumb back;
-        if (boxed_in(now, back)) {
+        if (!p.ok && boxed_in(now, back)) {
             p = map_.plan(x_, y_, now, back.x, back.y);
             if (p.ok) {
                 escaped_at_ = now;
@@ -1134,9 +1200,9 @@ private:
         if (!p.ok) p = map_.plan(x_, y_, now);
         // a leg the map's bumper would stop at once (the planner lets ROBU start beside something): its goal aside, another
         for (int k = 0; k < 3 && p.ok && !p.look_only; k++) {
-            double go = hypot(p.wx - x_, p.wy - y_);
-            if (go < 25 || !map_.wall_ahead(x_, y_, atan2(p.wy - y_, p.wx - x_) * 180 / M_PI,
-                                            std::min(SEEK_MAP_BUMP_CM, go + SEEK_MAP_BUMP_PAST_CM))) break;
+            double go = hypot(p.wx - x_, p.wy - y_), way = atan2(p.wy - y_, p.wx - x_) * 180 / M_PI;
+            if (fabs(wrap180(way - heading_)) <= SEEK_ALIGN_DEG) way = heading_;   // (no turn that small: driven as it heads)
+            if (go < 25 || !map_.wall_ahead(x_, y_, way, std::min(SEEK_MAP_BUMP_CM, go + SEEK_MAP_BUMP_PAST_CM))) break;
             map_.set_aside(p.gx, p.gy, SEEK_MAP_ASIDE_CM, now, SEEK_MAP_ASIDE_MS);
             map_.set_aside(p.wx, p.wy, SEEK_MAP_ASIDE_CM, now, SEEK_MAP_ASIDE_MS);
             p = map_.plan(x_, y_, now);
@@ -1171,6 +1237,7 @@ private:
         if (cm <= 0 || cm >= 450) return std::min(most, MAP_NO_ECHO_VIEW_CM);
         return std::min(most, cm + MAP_CELL_CM / 2);
     }
+    double cam_speed() const { return av_.edge_rate() * AUTO_MM_PER_EDGE / 10; }   // cm/s ahead
     bool escaped_at_recent(unsigned now) const { return escaped_at_ && now - escaped_at_ < 2000; }
     // every LOOK of the last SEEK_ESCAPE_MS (and ROBU now) within a SEEK_ESCAPE_BOX_CM square: boxed in.
     // back: the latest LOOK place before then, SEEK_ESCAPE_FROM_CM or more away, with long room

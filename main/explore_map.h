@@ -40,11 +40,13 @@ static const double   MAP_ROOMY_HALF_CM = 26;   // ... a leg with room either si
 static const double   MAP_VIEW_CM    = 250;     // ROBU still: the doll is recognised this far (the Mickey model
                                                 // on ROBU's frames: 87-99% from 3.5 m in)
 static const double   MAP_VIEW_DRIVE_CM = 150;  // driving (blur, fewer looks)
-static const unsigned MAP_SEEN_KEEP_MS = 300000;   // a seen cell counts this long (the encoders drift)
-static const unsigned MAP_OCC_KEEP_MS = 120000;    // what the sonar said of a cell counts this long: the encoders'
+static unsigned       MAP_SEEN_KEEP_MS = 300000;   // a seen cell counts this long (the encoders drift)
+static unsigned       MAP_OCC_KEEP_MS = 120000;    // what the sonar said of a cell counts this long: the encoders'
                                                    // heading drifts (spins slip; 31 turns in 12 min on 2026-12-26),
                                                    // and an old wall, put in the wrong place, would block a way that
-                                                   // is open or open one that is not
+                                                   // is open or open one that is not. Longer (900 s and 600 s) found
+                                                   // less in seek_sim (ROBU's heading there drifts 28-37 degrees,
+                                                   // median, over a search); not const: seek_sim tries others
 static const int      MAP_GOAL_MIN_UNSEEN = 6;  // a goal: an unseen cell with this many unseen in its 5 x 5
 static const double   MAP_PLAN_MAX_CM = 2000;   // goals searched this far along the way
 static const double   MAP_LEG_MAX_CM  = 150;    // one straight drive toward a goal at most this long
@@ -52,6 +54,18 @@ static const double   MAP_UNKNOWN_COST = 2.5;   // unknown cells cost this much 
 static const int      MAP_UNKNOWN_STEPS = 2;    // a way may cross at most this many unknown cells (frontier exploration:
                                                 // to the edge of the floor known free, not through walls not yet heard)
 static const unsigned MAP_RETRY_MS    = 120000; // a goal gone to but not seen (in the way): not again this long
+// the floor camera (floor_vision.h, a head held level and still): each strip free to the nearest thing on the floor,
+// that thing blocked; it sees what the sonar misses (thin legs, walls met at a slant: ride 20261227_115203)
+static int            MAP_FLOOR_HIT  = 2;       // the thing a strip ends at (less sure than an echo; not const: seek_sim)
+static const double   MAP_FLOOR_FAR_CM = 200;   // strips count this far (beyond, the floor's rows are a few pixels)
+static const double   MAP_FLOOR_OPEN_CM = 150;  // a strip with nothing on it: free this far
+// goals (not const: seek_sim tries others): the nearest floor not seen (MAP_GOAL_GAIN false), or the best of the
+// floor not seen within MAP_PLAN_MAX_CM by what a look from there would show not seen yet (rays to MAP_GAIN_CM, a
+// wall stopping them) for the way there: gain / (way + MAP_GAIN_COST0_CM). Nearest-first kept ROBU in the pockets
+// of its room (ride 20261227_115203: at the open doorway at 797 s, back to a corner after)
+static bool           MAP_GOAL_GAIN  = true;    // (seek_sim, door scenarios: found 120/240 runs, nearest-first 105)
+static const double   MAP_GAIN_CM    = 160;
+static const double   MAP_GAIN_COST0_CM = 100;
 
 struct ExploreMap {
     int8_t occ[MAP_N * MAP_N];
@@ -157,6 +171,35 @@ struct ExploreMap {
             c = (int8_t)std::min(MAP_OCC_MAX, c + (d ? 1 : MAP_OCC_HIT));   // the cone's sides: less sure
         }
     }
+    // the floor camera from x, y, its axis toward world_deg: per strip, ang (degrees, left +) and the range (cm) to the
+    // nearest thing on the floor (-1: none seen)
+    void camera(double x, double y, double world_deg, const double* ang, const double* rng, int n) {
+        static thread_local std::vector<uint32_t> stamp;   // a cell told once per view
+        static thread_local uint32_t view_n = 0;
+        if (stamp.empty()) stamp.assign(MAP_N * MAP_N, 0);
+        view_n++;
+        for (int s = 0; s < n; s++) {
+            double r_obj = rng[s] > 0 && rng[s] <= MAP_FLOOR_FAR_CM ? rng[s] : -1;
+            double free_to = r_obj > 0 ? r_obj - MAP_CELL_CM / 2 : (rng[s] > 0 ? MAP_FLOOR_FAR_CM : MAP_FLOOR_OPEN_CM);
+            double a = (world_deg + ang[s]) * M_PI / 180, c = cos(a), sn = sin(a);
+            for (double r = 12; r <= free_to; r += MAP_CELL_CM / 2) {
+                int i, j;
+                if (!cell(x + r * c, y + r * sn, i, j)) break;
+                int k = at(i, j);
+                if (stamp[k] == view_n) continue;
+                stamp[k] = view_n;
+                int8_t& v = fresh(k);
+                v = (int8_t)std::max(MAP_OCC_MIN, v + MAP_OCC_FREE);
+            }
+            int i, j;
+            if (r_obj > 0 && cell(x + r_obj * c, y + r_obj * sn, i, j)) {
+                int k = at(i, j);
+                stamp[k] = view_n;
+                int8_t& v = fresh(k);
+                v = (int8_t)std::min(MAP_OCC_MAX, v + MAP_FLOOR_HIT);
+            }
+        }
+    }
     // the camera looked toward world_deg (+- half_deg) from x, y: cells out to range_cm, up to the
     // first blocked one, are seen
     void view(double x, double y, double world_deg, double half_deg, double range_cm, unsigned now) {
@@ -241,6 +284,7 @@ struct ExploreMap {
         dist[at(si, sj)] = 0;
         q.push({0.f, at(si, sj)});
         int goal = -1;
+        double best_u = -1;
         while (!q.empty()) {
             Q top = q.top();
             q.pop();
@@ -252,8 +296,9 @@ struct ExploreMap {
             if (to_place ? (abs(i - ti) <= 1 && abs(j - tj) <= 1)
                          : (here_cm >= MAP_CELL_CM * 1.5 && !is_seen(i, j, now) && !was_tried(i, j, now) &&
                             unseen_around(i, j, now) >= MAP_GOAL_MIN_UNSEEN)) {
-                goal = c;
-                break;
+                if (to_place || !MAP_GOAL_GAIN) { goal = c; break; }
+                double u = gain(i, j, now) / (here_cm + MAP_GAIN_COST0_CM);
+                if (u > best_u) { best_u = u; goal = c; }
             }
             for (int dj = -1; dj <= 1; dj++)
                 for (int di = -1; di <= 1; di++) {
@@ -297,6 +342,27 @@ struct ExploreMap {
         }
         p.look_only = !to_place && hypot(p.gx - x, p.gy - y) < MAP_VIEW_CM * 0.8 && clear_line(x, y, p.gx, p.gy);
         return p;
+    }
+    // what a look from cell i, j would show not seen yet: unseen floor cells along 16 rays out to MAP_GAIN_CM, each
+    // stopping at a blocked cell
+    int gain(int i, int j, unsigned now) const {
+        static thread_local std::vector<uint32_t> stamp;
+        static thread_local uint32_t gn = 0;
+        if (stamp.empty()) stamp.assign(MAP_N * MAP_N, 0);
+        gn++;
+        int n = 0;
+        for (int k = 0; k < 16; k++) {
+            double a = k * M_PI / 8, c = cos(a), s = sin(a);
+            for (double r = MAP_CELL_CM / 2; r <= MAP_GAIN_CM; r += MAP_CELL_CM / 2) {
+                int a2 = i + (int)lround(r * c / MAP_CELL_CM), b2 = j + (int)lround(r * s / MAP_CELL_CM);
+                if (a2 < 0 || b2 < 0 || a2 >= MAP_N || b2 >= MAP_N || blocked(a2, b2)) break;
+                int q = at(a2, b2);
+                if (stamp[q] == gn) continue;
+                stamp[q] = gn;
+                if (!is_seen(a2, b2, now)) n++;
+            }
+        }
+        return n;
     }
     int unseen_around(int i, int j, unsigned now) const {
         int n = 0;
