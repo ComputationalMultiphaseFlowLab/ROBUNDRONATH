@@ -578,6 +578,7 @@ int main(int argc, char** argv) {
     MAP_TURN_CM_DEG = envi("SIM_TURN_COST", lround(MAP_TURN_CM_DEG * 100)) / 100.0;   // (hundredths of a cm per degree)
     MAP_LEG_SHORT_CM = envi("SIM_LEG_SHORT", lround(MAP_LEG_SHORT_CM));
     SEEK_PURSUE_MAP_RECENT_MS = (unsigned)envi("SIM_PURSUE_RECENT_S", SEEK_PURSUE_MAP_RECENT_MS / 1000) * 1000;
+    SEEK_PURSUE_SONAR_FREE = envi("SIM_SONAR_FREE", SEEK_PURSUE_SONAR_FREE) != 0;
     SEEK_LOOK_NEW = (int)envi("SIM_LOOK_NEW", SEEK_LOOK_NEW);
     SEEK_FLOOR_MAP = envi("SIM_FLOOR_MAP", SEEK_FLOOR_MAP) != 0;
     SEEK_CAM_STOP = envi("SIM_CAM_STOP", SEEK_CAM_STOP) != 0;

@@ -68,11 +68,23 @@ struct DetectionWorker {
                 }
                 std::vector<Detection> z;
                 // the Mickey model (boxes: COCO 77, the follower's class): the whole frame, and when
-                // the follower asks for a magnified look (a far or lost doll), that instead on every
-                // other frame, so this thread stays at two looks (~20 ms) and found stays fresh
+                // the follower asks for a magnified look (a far or lost doll), that too on every other frame.
+                // (Not instead: a doll close up does not fit in it, and was missed in every such frame)
                 if (mk) {
-                    if (zoom && (mickey_turn++ & 1)) z = mickey.detect_in(frame, roi, 0.25f, true);
-                    else { z = mickey.detect(frame, 0.25f, true); zoom = false; }
+                    z = mickey.detect(frame, 0.25f, true);
+                    zoom = zoom && (mickey_turn++ & 1);
+                    if (zoom)
+                        for (const Detection& b : mickey.detect_in(frame, roi, 0.25f, true)) {
+                            bool same = false;   // seen by both looks: the surer box
+                            for (Detection& a : z) {
+                                double i = (double)(a.box & b.box).area(), u = (double)a.box.area() + b.box.area() - i;
+                                if (u <= 0 || i / u < 0.3) continue;
+                                same = true;
+                                if (b.score > a.score) a = b;
+                                break;
+                            }
+                            if (!same) z.push_back(b);
+                        }
                     for (Detection& b : z) b.colours = mickey_colours(frame, b.box);
                 } else if (zoom) z = detector.detect_in(frame, roi, 0.3f, true);
                 double took = std::chrono::duration<double, std::milli>(

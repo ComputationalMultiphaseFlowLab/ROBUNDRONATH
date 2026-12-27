@@ -1962,21 +1962,37 @@ int main(int argc, char** argv) {
                 SDL_RenderCopy(ren, tex, nullptr, &dst);
                 // detection boxes and labels, drawn here so the labels are sharp at any size
                 double sx = (double)vid_w / std::max(1, frame_w), sy = (double)vid_h / std::max(1, frame_h);
-                for (const Detection& d : video_found) {
+                // the doll Follow Mickey sees, as Mickey: the general model calls it a person or a teddy bear, or nothing
+                std::vector<Detection> shown_boxes = video_found;
+                cv::Rect doll;
+                float doll_score = 0;
+                bool doll_shown = detecting && follow.doll_box(now, doll, doll_score);
+                if (doll_shown) {
+                    shown_boxes.erase(std::remove_if(shown_boxes.begin(), shown_boxes.end(), [&](const Detection& d) {
+                        double i = (double)(d.box & doll).area();
+                        return i > 0.4 * (d.box.area() + doll.area() - i);
+                    }), shown_boxes.end());
+                    Detection d;
+                    d.voc = 0; d.coco = 77; d.score = doll_score; d.box = doll;
+                    shown_boxes.push_back(d);
+                }
+                for (const Detection& d : shown_boxes) {
                     if (overlay != 0 && overlay != 2) break;   // found for the floor camera only
+                    bool is_doll = doll_shown && &d == &shown_boxes.back();
                     int x = (int)lround(d.box.x * sx), y = (int)lround(d.box.y * sy);
                     int w = (int)lround(d.box.width * sx), h = (int)lround(d.box.height * sy);
                     for (int t = 0; t < 2; t++) {
-                        SDL_SetRenderDrawColor(ren, 40, 210, 90, 255);
+                        if (is_doll) SDL_SetRenderDrawColor(ren, 255, 150, 30, 255);
+                        else SDL_SetRenderDrawColor(ren, 40, 210, 90, 255);
                         SDL_Rect r = {x + t, y + t, w - 2 * t, h - 2 * t};
                         SDL_RenderDrawRect(ren, &r);
                     }
                     char name[48];
-                    snprintf(name, sizeof(name), "%s  %.0f%%", class_name(d), d.score * 100);
+                    snprintf(name, sizeof(name), "%s  %.0f%%", is_doll ? "Mickey" : class_name(d), d.score * 100);
                     Canvas c;
                     c.reset(1, 1, k, cv::Scalar(90, 210, 40), false);
                     int tw = (int)ceil(c.width(name, 13, true)) + 10;
-                    c.reset(tw, 19, k, cv::Scalar(90, 210, 40), false);
+                    c.reset(tw, 19, k, is_doll ? cv::Scalar(30, 150, 255) : cv::Scalar(90, 210, 40), false);
                     c.text(name, 5, 14, 13, cv::Scalar(20, 30, 20), true);
                     SDL_Texture* lt = to_texture(ren, nullptr, c.m);
                     if (lt) {

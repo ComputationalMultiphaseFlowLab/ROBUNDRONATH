@@ -284,6 +284,13 @@ struct FollowTarget {
         dist = cd_.x;
         return true;
     }
+    // the doll's box, just seen (the frame's pixels; for the video)
+    bool doll_box(unsigned now, cv::Rect& box, float& score) const {
+        if (!on || !alive_ || !last_doll_t_ || now - last_doll_t_ > 200 || rejected_ || sightings_.empty()) return false;
+        box = last_doll_box_;
+        score = sightings_.back().score;
+        return true;
+    }
     // the person carrying the doll, as last seen (the frame's pixels; for the video: an orange box)
     bool carrier_box(unsigned now, cv::Rect& box) const {
         if (!on || !carrier_ || !carrier_box_t_ || now - carrier_box_t_ > 300) return false;

@@ -231,6 +231,7 @@ static const double   SEEK_PURSUE_GO_CM = 85, SEEK_PURSUE_HOLD_CM = 65;   // dri
 static const double   SEEK_PURSUE_CARRIER_GO_CM = 130, SEEK_PURSUE_CARRIER_HOLD_CM = 100;   // a person: further off
 static const unsigned SEEK_PURSUE_BLIND_MS = 500;   // the doll unseen this long: no driving (turning still)
 static unsigned       SEEK_PURSUE_MAP_RECENT_MS = 30000;   // following the doll: only map walls put there this recently
+static bool           SEEK_PURSUE_SONAR_FREE = false;   // following the doll, the sonar clear: only map walls within SEEK_PURSUE_VEER_CM
 static const double   SEEK_PURSUE_NEAR_CLEAR_CM = 20;   // the bumper stops this far short of the doll
 static const double   SEEK_PURSUE_BUMP_CLEAR_CM = 40;   // the map's bumper ignores walls this near the doll
 static const int      SEEK_PURSUE_VEER = 4;          // a wall on the map at one side just ahead: veer this many balance steps,
@@ -1374,6 +1375,8 @@ private:
         // (only walls put on the map lately: ride 20261227_182745, twenty DETOURs for old walls on open floor)
         int lanes = check ? map_.lanes_blocked(x_, y_, heading_, reach, SEEK_PURSUE_MAP_RECENT_MS) : 0;
         int near_lanes = lanes ? map_.lanes_blocked(x_, y_, heading_, std::min(reach, SEEK_PURSUE_VEER_CM), SEEK_PURSUE_MAP_RECENT_MS) : 0;
+        // (the sonar has just read clear well past them: only the walls close at a side)
+        if (SEEK_PURSUE_SONAR_FREE && sonar_clear) lanes = near_lanes;
         int real_near = check ? obs_lanes(std::min(reach, SEEK_PURSUE_VEER_CM + 10), now) : 0;   // (close at the side, and real)
         if (check) lanes |= obs_lanes(std::min(SEEK_OBS_AHEAD_CM, d < 0 ? 1e9 : d - SEEK_PURSUE_NEAR_CLEAR_CM), now);
         if (sonar_clear) { lanes &= ~2; near_lanes &= ~2; real_near &= ~2; }
