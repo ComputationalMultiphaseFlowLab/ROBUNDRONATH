@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <queue>
+#include <string>
 #include <vector>
 
 static const int      MAP_N          = 128;     // cells a side (25.6 m), Find Mickey's start in the middle
@@ -78,6 +79,7 @@ struct ExploreMap {
     uint8_t visited[MAP_N * MAP_N];
     uint32_t tried[MAP_N * MAP_N];   // a goal gone to (or looked at) and still not seen: when (not again soon)
     uint32_t hit[MAP_N * MAP_N];     // when something (the sonar's echo, the floor camera) last put a wall in the cell
+    uint8_t by[MAP_N * MAP_N];       // ... and what: 1 the sonar's echo, 2 the side of its cone, 3 the floor camera
 
     ExploreMap() { clear(); }
     void clear() {
@@ -88,6 +90,7 @@ struct ExploreMap {
         memset(visited, 0, sizeof(visited));
         memset(tried, 0, sizeof(tried));
         memset(hit, 0, sizeof(hit));
+        memset(by, 0, sizeof(by));
     }
     // the goal at i, j (and the cells round it) was gone to: not a goal again for MAP_RETRY_MS unless seen
     void mark_tried(int i, int j, unsigned now) {
@@ -175,6 +178,7 @@ struct ExploreMap {
             int8_t& c = fresh(at(i, j));
             c = (int8_t)std::min(MAP_OCC_MAX, c + (d ? 1 : MAP_OCC_HIT));   // the cone's sides: less sure
             hit[at(i, j)] = now_;
+            by[at(i, j)] = d ? 2 : 1;
         }
     }
     // the floor camera from x, y, its axis toward world_deg: per strip, ang (degrees, left +) and the range (cm) to the
@@ -204,6 +208,7 @@ struct ExploreMap {
                 int8_t& v = fresh(k);
                 v = (int8_t)std::min(MAP_OCC_MAX, v + MAP_FLOOR_HIT);
                 hit[k] = now_;
+                by[k] = 3;
             }
         }
     }
@@ -238,6 +243,28 @@ struct ExploreMap {
                 if (blocked(i, j) && (!recent_ms || (hit[at(i, j)] && now_ - hit[at(i, j)] < recent_ms))) { m |= bit; break; }
             }
         return m;
+    }
+    // what lanes_blocked found, in words (for the ride's record): each lane's nearest wall, what put it there and when
+    std::string lanes_why(double x, double y, double world_deg, double cm, unsigned recent_ms = 0) const {
+        static const char* LANE[3] = {"right", "middle", "left"};
+        static const char* BY[4] = {"?", "sonar", "sonar's side", "floor camera"};
+        double a = world_deg * M_PI / 180, c = cos(a), s = sin(a);
+        std::string out;
+        for (int l = 0; l < 3; l++) {
+            double side = (l - 1) * MAP_BUMP_HALF_CM;
+            for (double r = 12; r <= cm; r += MAP_CELL_CM / 2) {
+                int i, j;
+                char t[96];
+                if (!cell(x + r * c - side * s, y + r * s + side * c, i, j)) snprintf(t, sizeof(t), "%s %.0f cm: the map's edge", LANE[l], r);
+                else if (blocked(i, j) && (!recent_ms || (hit[at(i, j)] && now_ - hit[at(i, j)] < recent_ms)))
+                    snprintf(t, sizeof(t), "%s %.0f cm: %s %.1f s ago, count %d", LANE[l], r, BY[by[at(i, j)] & 3],
+                             (now_ - hit[at(i, j)]) / 1000.0, o(at(i, j)));
+                else continue;
+                out += (out.empty() ? "" : "; ") + std::string(t);
+                break;
+            }
+        }
+        return out;
     }
     // sides_only: the middle lane left out (the sonar has just read clear along it)
     bool wall_ahead(double x, double y, double world_deg, double cm, bool sides_only = false) const {

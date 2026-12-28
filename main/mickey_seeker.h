@@ -127,6 +127,9 @@ static const double   SEEK_VEL_FILTER_S = 0.4;   // its sideways speed smoothed 
 // they gained). On ride 20261227_102818 only 19% of spins and 7% of drives got a still picture checked
 static const unsigned SEEK_STILL_HOLD_MS = 600;
 static const unsigned SEEK_VIDEO_LAG_MS = 250;   // after ROBU and the head stop: a frame from then has been analysed
+// ... but one already followed (PURSUE), its distance now over that, is followed on up to this (ride 20261228_084222:
+// Mickey in plain view at 461-470 cm for 26 s, ROBU still: not believed, yet not lost either, so nothing was done)
+static double         SEEK_KEEP_DIST_CM = 600;
 static const double   SEEK_MAX_DIST_CM  = 450;   // a "doll" further than this (a few pixels high) is not believed
 static const double   SEEK_MAX_HEIGHT_CM = 120;  // ... nor one higher than this over the floor (on the floor or
                                                  // in a hand; the wall's round figure looks like a teddy bear)
@@ -395,9 +398,9 @@ public:
             v.seen = v.track_ok = false;   // set aside (VERIFY): not the doll
         if (steady && v.hint_t && v.hint_t != v_.hint_t && !rejected_at(heading_ + v.hint_pan - 90, v.hint_dist))
             add_hint(heading_ + v.hint_pan - 90, v.hint_dist, v.at);
-        if (v.dist > SEEK_MAX_DIST_CM) {   // too small to be believed: perhaps the doll, far
+        if (v.dist > (st_ == PURSUE ? SEEK_KEEP_DIST_CM : SEEK_MAX_DIST_CM)) {   // too small to be believed: perhaps the doll, far
             if (steady && v.seen && v.meas_t && v.meas_t != v_.meas_t) add_hint(heading_ + v.meas_pan - 90, v.dist, v.at);
-            v.seen = false;
+            v.seen = v.track_ok = false;   // (lost, then: found again or gone closer to as a hint)
         }
         bool new_sighting = v.meas_t != v_.meas_t && v.seen;
         v_ = v;
@@ -1334,6 +1337,20 @@ private:
     struct Obs { double x, y; unsigned t; };
     Obs obs_[SEEK_OBS_N] = {};
     int obs_i_ = 0;
+    // obs_lanes' points in words (for the ride's record)
+    std::string obs_why(double cm, unsigned now) const {
+        double a = heading_ * M_PI / 180, c = cos(a), sn = sin(a);
+        std::string out;
+        for (const Obs& o : obs_) {
+            if (!o.t || now - o.t > SEEK_OBS_MS || out.size() > 150) continue;
+            double dx = o.x - x_, dy = o.y - y_, f = dx * c + dy * sn, l = -dx * sn + dy * c;
+            if (f < 0 || f > cm || fabs(l) > SEEK_OBS_HALF_CM) continue;
+            char t[64];
+            snprintf(t, sizeof(t), "%s%.0f cm ahead %.0f %s, %.1f s ago", out.empty() ? "" : "; ", f, fabs(l), l < 0 ? "right" : "left", (now - o.t) / 1000.0);
+            out += t;
+        }
+        return out;
+    }
     void obstacle_at(double world_deg, double cm, unsigned now) {
         double a = world_deg * M_PI / 180;
         obs_[obs_i_] = {x_ + cm * cos(a), y_ + cm * sin(a), now ? now : 1};
@@ -1393,6 +1410,12 @@ private:
         else if (lanes == 4 && !side_near) veer = SEEK_PURSUE_VEER;    // the left side: to the right
         else if (lanes) {
             say("a wall on the floor map just ahead (Mickey %.0f cm): going round it\n", d);
+            // why, for the ride's record: needless ones on open floor (ride 20261228_082455: four, the sonar clear)
+            std::string why = check ? map_.lanes_why(x_, y_, heading_, reach, SEEK_PURSUE_MAP_RECENT_MS) : "";
+            std::string near = obs_why(std::min(SEEK_OBS_AHEAD_CM, d < 0 ? 1e9 : d - SEEK_PURSUE_NEAR_CLEAR_CM), now);
+            say("why: lanes %d close %d real %d | map: %s | close lately: %s | sonar %.0f cm%s, head tilt %.0f%s\n", lanes, near_lanes,
+                real_near, why.empty() ? "nothing" : why.c_str(), near.empty() ? "nothing" : near.c_str(), ahead_cm_,
+                sonar_clear ? " (clear)" : "", head_tilt(), pursue_carrier_ ? ", after the person" : "");
             detour_pursuit_ = true;
             rest(N_DETOUR, now);
             return;
