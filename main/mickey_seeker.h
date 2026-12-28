@@ -242,6 +242,14 @@ static double         SEEK_GLANCE_DEG = 55;      // that far aside (a wall along
 static double         SEEK_GLANCE_CLEAR_CM = 30;
 static const int      SEEK_GLANCE_READS = 3;     // this many readings, the nearest counts
 static const unsigned SEEK_GLANCE_MAX_MS = 1200; // no answer in this: round it
+// ... and also in place of a DETOUR for what was close lately at a side (obs_lanes), Mickey or the person in view: a look
+// first (ride 20261228_151530: 7 DETOURs for map walls, the sonar clear in 5)
+static bool           SEEK_GLANCE_FIRST = true;
+static const unsigned SEEK_GLANCE_SEEN_MS = 1500;
+// the body turning to the doll found with the head turned: the doll out of the picture meanwhile is not lost until this
+// long after the turn
+static bool           SEEK_TURN_GRACE = true;
+static const unsigned SEEK_TURN_GRACE_MS = 900;
 static bool           SEEK_PURSUE_SONAR_FREE = false;   // following the doll, the sonar clear: only map walls within SEEK_PURSUE_VEER_CM
 static const double   SEEK_PURSUE_NEAR_CLEAR_CM = 20;   // the bumper stops this far short of the doll
 static const double   SEEK_PURSUE_BUMP_CLEAR_CM = 40;   // the map's bumper ignores walls this near the doll
@@ -270,6 +278,13 @@ static const double   SEEK_PURSUE_STEER_DEG = 2;        // ... one balance step 
 static const unsigned SEEK_PURSUE_UNSEEN_MS = 700;   // still, the doll not in the picture this long: turn to where it is reckoned
 static const unsigned SEEK_PURSUE_RECKON_MS = 30000; // gone round something: back toward where the doll was reckoned, if this recent   // driving and stopping alternate no faster than this   // lost while following: the head searches this long first
 static const double   SEEK_SONAR_TILT_MAX = 97;      // the head tilted down further: the sonar hears the floor
+// tilted up further than this it hears the person, table tops, things on shelves: no walls on the floor map from that (ride
+// 20261228_091822: 22% of the readings put there; 3 of 4 false walls traced). Driving with the head up, a level
+// look for SEEK_LEVEL_MS every SEEK_LEVEL_EVERY_MS (0: never; seek_sim: no better following, no fewer bumps)
+static double         SEEK_SONAR_TILT_MIN = 75;
+static unsigned       SEEK_LEVEL_EVERY_MS = 0;
+static const unsigned SEEK_LEVEL_MS = 300;
+static int            SEEK_LOOKS_HERE = 3;           // looks at unseen floor from one place: then somewhere else (0: no limit)
 static const int      SEEK_GOAL_LEGS    = 4;
 static const double   SEEK_GOAL_NEAR_CM = 100;
 static const double   SEEK_MOVED_DEG    = 8;     // there, the doll's direction moving this much ...
@@ -516,6 +531,7 @@ public:
                         over_[side] = over_[side] < 0 ? 0 : over_[side] > SEEK_OVERSHOOT_MAX_DEG ? SEEK_OVERSHOOT_MAX_DEG : over_[side];
                     }
                 }
+                if (pursue_spin_) spin_end_ = now ? now : 1;
                 pursue_spin_ = false;
                 settle_t_ = now;
                 dir = 0;
@@ -564,10 +580,11 @@ public:
         // reading was 40 cm): no walls, nothing in the way, from those readings
         bool level = head_tilt() <= SEEK_SONAR_TILT_MAX;
         sonar_ok_ = fresh && level;
-        if (fresh && cm > 0 && level && !turning && fabs(head - head_before) < 2 && !on_target) map_.sonar(x_, y_, heading_ + head - 90, cm);
+        bool up = head_tilt() < SEEK_SONAR_TILT_MIN;   // (what it hears then may stand on a table)
+        if (fresh && cm > 0 && level && !up && !turning && fabs(head - head_before) < 2 && !on_target) map_.sonar(x_, y_, heading_ + head - 90, cm);
         if (fresh && cm > 0 && level && fabs(head - 90) < 5) ahead_cm_ = cm;
         if (fresh && level && fabs(head - 90) < 15) ahead_clear_t_ = cm > SEEK_MAP_BUMP_CM + 25 ? (now ? now : 1) : 0;
-        if (fresh && cm > 0 && cm < SEEK_OBS_CM && level && !on_target && fabs(head - head_before) < 2)
+        if (fresh && cm > 0 && cm < SEEK_OBS_CM && level && !up && !on_target && fabs(head - head_before) < 2)
             obstacle_at(heading_ + head - 90, cm, now);
         if ((st_ == ROAM || st_ == DETOUR || st_ == HINTGO) && motion_ == 1 && now - last_edge_ < 150 &&
             fabs(head - 90) < 5 && now - drive_view_at_ >= SEEK_DRIVE_VIEW_MS) {
@@ -1200,6 +1217,7 @@ private:
         enter(PURSUE, now, false);   // the head: Follow Mickey's
         pursue_spin_ = drive_on_ = pursue_near_ = false;
         glance_ = 0;
+        spin_end_ = level_at_ = 0;
         pending_ = 0;
         pursue_carrier_ = pursue_had_carrier_ = v_.carrier && !v_.seen;
         pursue_t_ = now;
@@ -1247,8 +1265,28 @@ private:
         }
         say("no wall on the %s after all (%.0f cm there): on after Mickey\n", l ? "left" : "right", glance_cm_);
         map_.clear_lane(l, x_, y_, heading_, glance_reach_);
+        if (SEEK_GLANCE_FIRST) obs_clear(l);
         glance_ &= ~(1 << l);
         if (!glance_) { head_straight(v_.head_tilt); settle_t_ = now; }   // a fresh view of Mickey, then on
+    }
+    unsigned spin_end_ = 0, level_at_ = 0;   // PURSUE's last spin over; the last level look while driving begun
+    void begin_spin(unsigned now) {   // PURSUE: ROBU spins turn_deg_ on the spot
+        int side = turn_deg_ > 0;
+        motion(turn_deg_ > 0 ? 2 : 3, now);
+        speed = AUTO_TURN_POWER;
+        spin_asked_ = std::max(AUTO_DEG_PER_EDGE, fabs(turn_deg_) - over_[side]);
+        limit_edges = spin_asked_ / AUTO_DEG_PER_EDGE;
+        coast_ms = (int)lround(AUTO_TURN_COAST_S * 1000);
+        spin_from_ = heading_;
+        pursue_spin_ = true;
+    }
+    void spin_when_straight(unsigned now) {   // ... once the head has been straight ahead SEEK_PURSUE_HEAD_MS
+        head_straight(pending_tilt_);
+        if (fabs(hp_ - 90) > 2) { pend_at_ = 0; return; }
+        if (!pend_at_) pend_at_ = now ? now : 1;
+        if (now - pend_at_ < SEEK_PURSUE_HEAD_MS) return;
+        pending_ = 0;
+        begin_spin(now);
     }
     // PURSUE: each telemetry. Follow Mickey aims the head; the body turns and drives toward it
     void pursue(unsigned now, bool fresh, double cm, double head) {
@@ -1259,6 +1297,13 @@ private:
         pursue_carrier_ = carrier;
         if (carrier) pursue_had_carrier_ = true;   // (lost now: carried off, not too close to see)
         else if (v_.seen) pursue_had_carrier_ = false;
+        if (SEEK_TURN_GRACE && !track && !carrier && pursue_t_ &&
+            (pending_ == 2 || pursue_spin_ || (spin_end_ && now - spin_end_ < SEEK_TURN_GRACE_MS))) {
+            // turning to it, it is out of the picture by ROBU's own doing: the turn first, then a look there
+            if (pending_ == 2 && dir == 0) spin_when_straight(now);
+            else head_straight(v_.head_tilt);
+            return;
+        }
         if (!track && !carrier) {   // lost: toward where it was going, then the head searches (REACQUIRE)
             pursue_near_ = false;
             pursue_d_ = -1;
@@ -1327,16 +1372,8 @@ private:
             if (now - pend_at_ < SEEK_PURSUE_HEAD_MS) return;
             int what = pending_;
             pending_ = 0;
-            if (what == 2) {   // spin
-                int side = turn_deg_ > 0;
-                motion(turn_deg_ > 0 ? 2 : 3, now);
-                speed = AUTO_TURN_POWER;
-                spin_asked_ = std::max(AUTO_DEG_PER_EDGE, fabs(turn_deg_) - over_[side]);
-                limit_edges = spin_asked_ / AUTO_DEG_PER_EDGE;
-                coast_ms = (int)lround(AUTO_TURN_COAST_S * 1000);
-                spin_from_ = heading_;
-                pursue_spin_ = true;
-            } else {           // drive
+            if (what == 2) begin_spin(now);
+            else {             // drive
                 motion(1, now);
                 motion_at_ = now;
                 drive_on_ = true;
@@ -1393,6 +1430,14 @@ private:
         }
         return out;
     }
+    // looked at, nothing there: the points in that lane (0 right, 2 left) forgotten
+    void obs_clear(int lane) {
+        double a = heading_ * M_PI / 180, c = cos(a), s = sin(a);
+        for (Obs& o : obs_) {
+            double dx = o.x - x_, dy = o.y - y_, f = dx * c + dy * s, l = -dx * s + dy * c;
+            if (o.t && f >= 0 && f <= SEEK_OBS_AHEAD_CM && fabs(l) <= SEEK_OBS_HALF_CM && (lane ? l > SEEK_OBS_MID_CM : l < -SEEK_OBS_MID_CM)) o.t = 0;
+        }
+    }
     void obstacle_at(double world_deg, double cm, unsigned now) {
         double a = world_deg * M_PI / 180;
         obs_[obs_i_] = {x_ + cm * cos(a), y_ + cm * sin(a), now ? now : 1};
@@ -1424,6 +1469,10 @@ private:
     // PURSUE driving, the head straight ahead: b the doll's direction in the picture (left +), d its distance
     void pursue_drive(unsigned now, bool fresh, double cm, double head, double b, double d, double hold, bool go_on,
                       double t_drive) {
+        if (SEEK_LEVEL_EVERY_MS && t_drive < SEEK_SONAR_TILT_MIN) {   // the head up: level now and then
+            if (!level_at_ || now - level_at_ >= SEEK_LEVEL_EVERY_MS + SEEK_LEVEL_MS) level_at_ = now ? now : 1;
+            if (now - level_at_ < SEEK_LEVEL_MS) t_drive = 88;
+        }
         head_straight(t_drive);
         if (fabs(b) > SEEK_PURSUE_AHEAD_DEG + SEEK_PURSUE_AHEAD_SLACK_DEG && now - motion_at_ >= SEEK_PURSUE_MOTION_MS) {
             stop_drive(now);   // drifted aside: stop, look, turn
@@ -1451,8 +1500,11 @@ private:
         if (lanes == 1 && !side_near) veer = -SEEK_PURSUE_VEER;        // the right side: to the left (the right wheel faster)
         else if (lanes == 4 && !side_near) veer = SEEK_PURSUE_VEER;    // the left side: to the right
         else if (lanes) {
-            if (SEEK_PURSUE_GLANCE && sonar_clear && (lanes & 5) && !real_near &&
-                !obs_lanes(std::min(SEEK_OBS_AHEAD_CM, d < 0 ? 1e9 : d - SEEK_PURSUE_NEAR_CLEAR_CM), now)) {
+            // (Mickey, or the person: tracked and seen just now)
+            bool in_view = pursue_carrier_ ? v_.carrier : last_seen_ && now - last_seen_ < SEEK_GLANCE_SEEN_MS;
+            if (SEEK_PURSUE_GLANCE && sonar_clear && (lanes & 5) &&
+                ((SEEK_GLANCE_FIRST && in_view) ||
+                 (!real_near && !obs_lanes(std::min(SEEK_OBS_AHEAD_CM, d < 0 ? 1e9 : d - SEEK_PURSUE_NEAR_CLEAR_CM), now)))) {
                 stop_drive(now);
                 glance_ = lanes & 5;
                 glance_reach_ = reach;
@@ -1657,6 +1709,8 @@ private:
         tilt = 90;
         rest(N_HINTGO, now, true);
     }
+    int looks_here_ = 0;   // looks at unseen floor from looks_x_, looks_y_
+    double looks_x_ = 1e9, looks_y_ = 1e9;
     // the map's way on: the nearest floor not looked at lately (or, boxed in, back to open room).
     // False if the map has nowhere to go
     bool map_explore(unsigned now) {
@@ -1706,9 +1760,21 @@ private:
             map_.set_aside(p.wx, p.wy, SEEK_MAP_ASIDE_CM, now, SEEK_MAP_ASIDE_MS);
             p = map_.plan(x_, y_, now, -1e9, 0, heading_);
         }
+        // looked at unseen floor from this place SEEK_LOOKS_HERE times already: only a goal to drive to now (ride
+        // 20261228_151530 at 521 s: six looks the same way, 19 s)
+        if (SEEK_LOOKS_HERE > 0) {
+            if (hypot(x_ - looks_x_, y_ - looks_y_) > 15) { looks_here_ = 0; looks_x_ = x_; looks_y_ = y_; }
+            for (int k = 0; k < 6 && p.ok && p.look_only && looks_here_ >= SEEK_LOOKS_HERE; k++) {
+                if (!k) say("looked from here %d times: somewhere else\n", looks_here_);
+                map_.set_aside(p.gx, p.gy, SEEK_MAP_ASIDE_CM, now, SEEK_MAP_ASIDE_MS);
+                p = map_.plan(x_, y_, now, -1e9, 0, heading_);
+            }
+            if (p.ok && p.look_only && looks_here_ >= SEEK_LOOKS_HERE) p.ok = false;
+        }
         if (!p.ok) { plan_.ok = false; return false; }
         plan_ = p;
         bool look = p.look_only && !escaped_at_recent(now);
+        if (look) looks_here_++;
         double tx = look ? p.gx : p.wx, ty = look ? p.gy : p.wy;
         double turn = wrap180(atan2(ty - y_, tx - x_) * 180 / M_PI - heading_), go = hypot(tx - x_, ty - y_);
         hint_leg_ = false;

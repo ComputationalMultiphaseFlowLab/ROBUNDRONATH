@@ -226,6 +226,18 @@ struct FollowTarget {
     static constexpr double CHASE_FAST_DEG_S = 25, CHASE_MAX_DEG_S = 60, CHASE_GATE_PX_S = 500;
     static constexpr unsigned CHASE_UNSEEN_MS = 300, CHASE_DWELL_MS = 400, CHASE_LOST_MS = 3500;
     unsigned carrier_lost_ms() const { return chase ? CHASE_LOST_MS : CARRIER_LOST_MS; }
+    // OWN MOVE (ride 20261228_151530 at 635, 671 and 691 s: Mickey on the floor found with the head turned; the head put
+    // straight before ROBU turned to it took it out of the picture, and 0.5 s later ROBU went after a "person"): the
+    // camera's own turn having taken the doll's last box out of the picture (less than OWN_SHOWN of it left) is no pick-up
+    static constexpr double OWN_SHOWN = 0.7;
+    // STILL (the same ride at 637 s: a backpack followed for 23 s; it moved 5 degrees): followed STILL_MS without the
+    // doll seen, whole boxes, all within STILL_DEG: a thing, not a person; left alone STILL_KEEP_MS while it is there
+    // (6 s let go a person standing still, ride 20261228_091822 at 73 s)
+    static constexpr double STILL_DEG = 10, STILL_NEAR_DEG = 12;
+    static constexpr unsigned STILL_MS = 9000, STILL_KEEP_MS = 20000;
+    static constexpr int STILL_N = 10;
+    // THE DOLL ITSELF: from behind the general model calls it a person; such a box this much the doll's own is no carrier
+    static constexpr double SELF_IOU = 0.6;
     double chase_from_ = 90;               // their direction (in the room) when last seen
     double carrier_side_ = 0;              // the way they went: + left, - right
     // The head is 3.6 cm over the floor: a standing person never fits the frame. What matters is the doll in their
@@ -252,6 +264,7 @@ struct FollowTarget {
         near_n_ = colours_n_ = 0;
         persons_.clear();
         carrier_ = false;
+        still_at_ = 0;
         moved_at_ = now - STEP_SETTLE_MS;   // free to move at once
         manual_at_ = now - MANUAL_PAUSE_MS; // and to search at once
     }
@@ -320,9 +333,12 @@ struct FollowTarget {
     bool verified() const { return alive_ && verified_; }
     bool doubted() const { return alive_ && !verified_ && near_n_ >= VERIFY_DOUBT_N; }
     void reject() { rejected_ = true; }
+    bool own_move = true;    // see OWN MOVE, THE DOLL ITSELF (false: the simulator's comparison)
+    bool still_things = true;   // see STILL
     bool chase = true;       // see CHASE; false: as before it (the simulator's comparison)
     bool verify_on = true;   // false: every box counts as verified (as before VERIFY; the simulator's comparison)
     bool rejected() const { return alive_ && rejected_; }
+    int still_count = 0;     // things let go (STILL), for the remote's messages
 
     // one new frame's detections (frame pixels). Turns pan / tilt toward the doll;
     // pan: larger = ROBU's left, tilt: larger = down. focal640: focal length in pixels at 640
@@ -453,6 +469,8 @@ struct FollowTarget {
             }
             last_doll_box_ = bb;
             last_doll_t_ = now;
+            last_view_pan_ = hp + bw(tc);
+            last_view_tilt_ = ht;
             bool sure = max_height_cm <= 0 ||
                         ((best->score >= STRICT_MIN_SCORE || cut_both(bb, frame_w, frame_h) || (bcut && ver)) &&
                          (!near || verified_) && !rejected_);
@@ -737,6 +755,52 @@ private:
             if (now - q.first < 200 && (q.second & b).area() > 0.5 * b.area()) return true;
         return false;
     }
+    double last_view_pan_ = 90, last_view_tilt_ = 90;   // where the camera looked (in the room) at the doll's last box
+    // the camera's own turn since then has taken that box (mostly) out of the picture
+    bool own_turn(double hp, double ht, unsigned tc, int frame_w, int frame_h, double f) const {
+        if (!own_move || std::fabs(fp_.v) > CHASE_FAST_DEG_S) return false;   // (moving fast: it went by itself)
+        const cv::Rect& b = last_doll_box_;
+        double sx = f * std::tan(std::max(-80.0, std::min(80.0, hp + bw(tc) - last_view_pan_)) * M_PI / 180);   // the camera to the left: things go right
+        double sy = f * std::tan(std::max(-80.0, std::min(80.0, last_view_tilt_ - ht)) * M_PI / 180);   // down: things go up
+        double w = std::min((double)frame_w, b.x + b.width + sx) - std::max(0.0, b.x + sx);
+        double h = std::min((double)frame_h, b.y + b.height + sy) - std::max(0.0, b.y + sy);
+        return w < OWN_SHOWN * b.width || h < OWN_SHOWN * b.height;
+    }
+    // STILL: the followed person's whole boxes since the pick-up (their direction in the room), and the last thing let go
+    // (per tilt of the head: looked at from below, a box's middle is up to 30 degrees elsewhere, the backpack of 637 s)
+    struct StillBand { double lo = 0, hi = 0; int n = 0, cut = 0, out = 0; unsigned from = 0; };
+    StillBand st_[3];
+    double still_pan_ = 0;
+    unsigned still_at_ = 0;
+    // one more box of the followed person: true once it has long stood in one place
+    bool still_box(const cv::Rect& r, double hp, double ht, unsigned tc, int frame_w, double f, unsigned now, bool cut) {
+        double h0, t0;   // (measured with the camera still only)
+        if (!head_at(tc - 100, now, h0, t0) || std::fabs(h0 - hp) > 1.5 || std::fabs(t0 - ht) > 1.5 || std::fabs(bw(tc - 100) - bw(tc)) > 1.5) return false;
+        StillBand& b = st_[ht > 84 ? 0 : ht > 68 ? 1 : 2];
+        if (cut) { b.cut++; return false; }
+        double z = hp - std::atan((r.x + r.width / 2.0 - frame_w / 2.0) / f) * 180 / M_PI + bw(tc);
+        if (b.n && std::max(b.hi, z) - std::min(b.lo, z) > STILL_DEG) {
+            if (++b.out < 3) return false;   // (a box or two gone wrong)
+            if (&b == &st_[0]) st_[1] = st_[2] = StillBand();   // moved, seen level: from here again
+            b = StillBand();
+        }
+        b.out = 0;
+        if (!b.n++) { b.lo = b.hi = z; b.from = now; }
+        b.lo = std::min(b.lo, z);
+        b.hi = std::max(b.hi, z);
+        if (b.n < STILL_N || b.cut > b.n || now - b.from < STILL_MS) return false;
+        still_pan_ = (b.lo + b.hi) / 2;
+        return true;
+    }
+    bool still_thing(const cv::Rect& r, double hp, unsigned tc, int frame_w, double f, unsigned now) const {
+        if (!still_things || !still_at_ || now - still_at_ > STILL_KEEP_MS) return false;
+        double a = hp - std::atan((r.x + r.width / 2.0 - frame_w / 2.0) / f) * 180 / M_PI + bw(tc);
+        return std::fabs(a - still_pan_) < STILL_NEAR_DEG;
+    }
+    static double iou(const cv::Rect& a, const cv::Rect& b) {
+        double i = (a & b).area(), u = a.area() + b.area() - i;
+        return u > 0 ? i / u : 0;
+    }
     // the doll unseen: picked up by a person beside it (start), or that person followed on; true while following
     bool carrier_update(unsigned now, int frame_w, int frame_h, double f, double hp, double ht, unsigned tc) {
         if (max_height_cm <= 0) return false;   // Find Mickey only
@@ -746,21 +810,39 @@ private:
         };
         // this frame's persons (general() was given this frame's boxes just now)
         std::vector<cv::Rect> now_p;
-        for (const auto& q : persons_) if (q.first == persons_.back().first && now - q.first < 100) now_p.push_back(q.second);
+        for (const auto& q : persons_) if (q.first == persons_.back().first && now - q.first < 100 && !still_thing(q.second, hp, tc, frame_w, f, now)) now_p.push_back(q.second);
         if (!carrier_) {
             if (!alive_ || !(verified_ || (verified_at_ && now - verified_at_ < VERIFY_KEEP_MS)) || now - seen_at_ < CARRIER_GONE_MS || now - seen_at_ > CARRIER_NEAR_MS) return false;
             const cv::Rect* by = nullptr;
-            for (const auto& q : persons_)
-                if (now - q.first < CARRIER_NEAR_MS && person_near(q.second, last_doll_box_)) by = &q.second;
             const cv::Rect& lb = last_doll_box_;
+            double from = hp + bw(tc);   // the camera's direction in the room for by's box
+            if (own_move) {
+                // a person by the doll: in the pictures it was last in, or in this one, by where it would be in it now
+                auto other = [&](const cv::Rect& q) { return iou(q, lb) <= SELF_IOU && !still_thing(q, hp, tc, frame_w, f, now); };
+                double dp = hp + bw(tc) - last_view_pan_;
+                if (std::fabs(dp) < 60) {
+                    cv::Rect here = lb + cv::Point((int)std::lround(f * std::tan(dp * M_PI / 180)), 0);
+                    if (here.x + here.width > 0 && here.x < frame_w)
+                        for (const cv::Rect& q : now_p) if (person_near(q, here) && iou(q, here) <= SELF_IOU) by = &q;
+                }
+                if (!by)
+                    for (const auto& q : persons_)
+                        if (q.first + CARRIER_NEAR_MS > last_doll_t_ && !later(q.first, last_doll_t_) && now - q.first < CARRIER_NEAR_MS &&
+                            person_near(q.second, lb) && other(q.second)) { by = &q.second; from = last_view_pan_; }
+                if (!by && own_turn(hp, ht, tc, frame_w, frame_h, f)) return false;
+            } else {
+                for (const auto& q : persons_)
+                    if (now - q.first < CARRIER_NEAR_MS && person_near(q.second, last_doll_box_)) by = &q.second;
+            }
             bool edge = lb.x <= 2 || lb.y <= 2 || lb.x + lb.width >= frame_w - 2;
             if (!by && !(chase && (edge || std::fabs(fp_.v) > CHASE_FAST_DEG_S))) return false;
-            if (!by) by = &lb;   // nobody seen with it: from where it was itself
+            if (!by) { by = &lb; if (own_move) from = last_view_pan_; }   // nobody seen with it: from where it was itself
             carrier_ = true;
             carrier_t0_ = now;
+            for (StillBand& b : st_) b = StillBand();
             carrier_close_ = false;
             double cx = by->x + by->width / 2.0;
-            cp_.reset(hp - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI + bw(tc), sq(3), 400);
+            cp_.reset(from - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI, sq(3), 400);
             cd_.reset(by == &lb ? std::max(40.0, fd_.x) : std::max(40.0, f * CARRIER_W_CM / std::max(1, by->width)), sq(40), 400);
             carrier_side_ = 0;
             if (chase) {
@@ -793,6 +875,14 @@ private:
             else if (cr && !cl && 2 * hw > best->width) cx = best->x + hw;
             cp_.update(hp - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI + bw(tc), sq(3));
             bool cut = best->x <= 2 || best->x + best->width >= frame_w - 2;
+            if (still_things && still_box(*best, hp, ht, tc, frame_w, f, now, cut)) {   // a thing: let go
+                carrier_ = false;
+                alive_ = verified_ = false;
+                verified_at_ = 0;
+                still_at_ = now ? now : 1;
+                still_count++;
+                return false;
+            }
             carrier_box_ = *best;
             carrier_box_t_ = now;
             if (!cut) cd_.update(std::max(30.0, f * CARRIER_W_CM / std::max(1, best->width)), sq(0.25 * cd_.x));

@@ -920,17 +920,45 @@ One run is
 \subsection{Following a carried Mickey: to do}
 \label{sec:follow-todo}
 
-This is a plan. None of the changes in Table~\ref{tab:follow-todo} is made
-yet.
+F0 to F2 in Table~\ref{tab:follow-todo} are made, with some changes, and so are
+three fixes from a second recording. They are tested in the simulator, not yet
+on the floor. F3 to F5 are still a plan.
 
-\paragraph{How it works now.} Once ROBU has found Mickey, it keeps following
+\paragraph{Made on 28 December 2026.} The recording of 15:15
+(\texttt{20261228\_151530}, 14\,min) showed new faults. The changes are:
+
+\begin{itemize}
+  \item \emph{No false pick-ups.} ROBU found Mickey on the floor with its head
+    turned, put the head straight before turning its body, and so lost Mickey
+    from the picture. It took that for a pick-up. Now, if its own movement took
+    Mickey out of the picture, it finishes the turn and looks there first.
+  \item \emph{Things are not people.} ROBU followed a backpack for 23\,s.
+    Something followed for 9\,s that never moves, with no Mickey seen, is now
+    let go.
+  \item \emph{F1.} Readings with the head tilted up put no walls on the map.
+    The short level look was tried and left off: it did not help.
+  \item \emph{F2.} With Mickey or the person in view and the way ahead clear,
+    ROBU glances at a wall at its side before it makes a detour.
+  \item \emph{No repeated looks.} After three looks at unseen floor from one
+    place, ROBU goes somewhere else. It had looked six times, for 19\,s.
+  \item \emph{F0.} The simulated sonar hears table tops when tilted up, and
+    \texttt{SIM\_BAG=1} puts a bag that looks like a person next to Mickey.
+\end{itemize}
+
+In the simulator, Mickey or the person was tracked for 70\,\% of the time it
+was carried (66\,\% before), and with the bag for 65\,\% (52\,\% before).
+There were fewer detours per run (6.9, before 8.1) but about twice as many
+glances, which makes F4 the next step. Searches and bumps did not change
+measurably.
+
+\paragraph{How following works.} Once ROBU has found Mickey, it keeps following
 it. When a person picks Mickey up, the head follows that person, and ROBU
 turns and drives after them. If the floor map shows a wall at one side while
 the sonar reads clear ahead, ROBU stops and glances at that side with the
 sonar. It then either takes the wall off the map or goes round it (a
 detour).
 
-\paragraph{What the last floor test showed.} In the recording of
+\paragraph{What the morning's floor test showed.} In the recording of
 28~December 2026 (\texttt{20261228\_091822}, 2\,min 50\,s) ROBU lost the
 person completely only once. Most of the other time lost went on breaking
 off while Mickey or the person could still be seen or followed:
@@ -985,7 +1013,7 @@ F5 & Smoother driving: steer toward the person while moving, instead of
 \label{tab:follow-todo}
 \end{table}
 
-F0 to F3 come first, together, followed by a floor test. F5 is the largest
+A floor test of what is made comes first, then F3 and F4. F5 is the largest
 change and comes last, on its own. An earlier version, in which ROBU turned
 and drove while the head followed Mickey, never settled on it.
 

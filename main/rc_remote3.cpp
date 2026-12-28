@@ -1529,6 +1529,12 @@ int main(int argc, char** argv) {
                             printf("Follow Mickey: the picture does not turn with the head (servo power?): holding the head\n");
                             ride.event(now, "Follow Mickey: camera not turning (servo power?)");
                         }
+                        static int follow_things = 0;
+                        if (follow.still_count != follow_things) {   // (STILL: it was not a person)
+                            follow_things = follow.still_count;
+                            printf("Follow Mickey: what looked like a person never moved: letting it go\n");
+                            ride.event(now, "Follow Mickey: what looked like a person never moved: letting it go");
+                        }
                         zoom = follow.zoom(now, frame_w, frame_h, floor_cal.f, zr);
                     }
                     if (seek_req) {
