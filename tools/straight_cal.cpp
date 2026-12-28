@@ -50,7 +50,7 @@
 #include <vector>
 
 static const int PWM_RIGHT = 13, PWM_LEFT = 18;          // L298N enable pins (as GOPI)
-static const int R_FWD = 26, R_BACK = 12, L_FWD = 19, L_BACK = 16;
+static const int R_FWD = RIGHT_FWD_PIN, R_BACK = RIGHT_BACK_PIN, L_FWD = LEFT_FWD_PIN, L_BACK = LEFT_BACK_PIN;
 static const double PWM_MIN = 300, RAMP_UP = 3000, RAMP_DOWN = 8000;   // as RCBot3
 static const long PIVOT_EDGES = 15;       // a drive stops if the wheels' counts part by more than this (~33 deg)
 static const int BRAKE_MS = 150;          // at the end of a drive both wheels brake together (less coasting)

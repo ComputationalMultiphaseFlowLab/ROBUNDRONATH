@@ -49,10 +49,10 @@ private:
 class GOPI
 {
 private:
-	GPIOClass* gpio12 = new GPIOClass("12");
-	GPIOClass* gpio16 = new GPIOClass("16");
-	GPIOClass* gpio19 = new GPIOClass("19");
-	GPIOClass* gpio26 = new GPIOClass("26");
+	GPIOClass* right_back = new GPIOClass(to_string(RIGHT_BACK_PIN));
+	GPIOClass* left_back = new GPIOClass(to_string(LEFT_BACK_PIN));
+	GPIOClass* left_fwd = new GPIOClass(to_string(LEFT_FWD_PIN));
+	GPIOClass* right_fwd = new GPIOClass(to_string(RIGHT_FWD_PIN));
 	//variables for the speed encoder
 	const int lsp = LEFT_ENCODER_PIN;    // left speed port
 	const int rsp = RIGHT_ENCODER_PIN;   // right speed port
@@ -63,7 +63,7 @@ private:
 	PyObject* myFunction = NULL;  // servo.py, only if direct I2C is not available
 	void init_python();
 	// direction pins: write each pin once, the ones turning off first
-	void set_pins(int p12, int p16, int p19, int p26);
+	void set_pins(int r_back, int l_back, int l_fwd, int r_fwd);
 	void drive_pins(int direction);   // 1-4 drive (prints the direction), anything else: all off
 
 public:

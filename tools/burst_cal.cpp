@@ -12,6 +12,7 @@
 // Do not run while RCBot3.exe (or anything else driving the motors) is running.
 // Ctrl-C stops the motors and exits.
 
+#include "../motor/gpio_pin.h"
 #include <wiringPi.h>
 #include <csignal>
 #include <cstdio>
@@ -19,7 +20,7 @@
 #include <vector>
 
 static const int PWM_RIGHT = 13, PWM_LEFT = 18;          // L298N enable pins
-static const int R_FWD = 26, R_BACK = 12, L_FWD = 19, L_BACK = 16;
+static const int R_FWD = RIGHT_FWD_PIN, R_BACK = RIGHT_BACK_PIN, L_FWD = LEFT_FWD_PIN, L_BACK = LEFT_BACK_PIN;
 static const int LEFT_SENSOR = 5, RIGHT_SENSOR = 6;      // confirmed on the robot
 static volatile bool stop_requested = false;
 

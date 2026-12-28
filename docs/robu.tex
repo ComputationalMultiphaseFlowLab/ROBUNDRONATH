@@ -282,6 +282,11 @@ connectors that matter most.
 The IN1/IN2 swap was only a drawing error. The code sets the Pi's pins, and
 their effect on the wheels was tested on the robot, so nothing needs rewiring.
 
+\textbf{Changed on 28 December 2026:} the right motor's two wires were swapped
+at the L298N after these photographs. The code now drives that wheel ahead with
+BCM12 and back with BCM26, the reverse of the table and the figure. The pins
+are set in one place, \texttt{motor/gpio\_pin.h}.
+
 \paragraph{To fix or measure.} In order of importance. Take the battery out first:
 
 \begin{enumerate}
@@ -917,115 +922,232 @@ the repo, in \texttt{\textasciitilde/ROBU\_runs/sims} on the Mac:
 One run is
 \texttt{./seek\_sim.exe <scenario.txt> <seed> <out.json> [seconds] [detector scale]}.
 
-\subsection{Following a carried Mickey: to do}
+\subsection{Following Mickey: how it works}
+\label{sec:follow}
+
+Once ROBU has found Mickey, it keeps following it, on the floor or carried by
+a person. This is implemented in \texttt{main/mickey\_seeker.h} (driving) and
+\texttt{vision/follow\_target.h} (head and tracking).
+
+\begin{itemize}
+  \item \emph{Driving to Mickey.} ROBU first points its head and body at
+    Mickey, then drives with the head straight ahead. It stops about 65\,cm
+    away and drives again beyond 85\,cm. A Mickey already found is followed
+    out to 6\,m.
+  \item \emph{Pick-ups.} If Mickey leaves the picture next to a person, at the
+    picture's edge or moving fast, ROBU takes it as picked up. The head then
+    follows the person, and ROBU keeps 100--130\,cm away. If the person leaves
+    the picture, the head looks on the side they went to first.
+  \item \emph{No false pick-ups.} If ROBU's own head or body movement took
+    Mickey out of the picture, that is not a pick-up. ROBU finishes its turn
+    and looks there first.
+  \item \emph{Things are not people.} Something taken for a person that never
+    moves for 9\,s, with no Mickey seen, is let go and left alone for 20\,s.
+  \item \emph{Walls on the floor map.} The sonar sits on the head. Readings
+    with the head tilted up more than 15 degrees put no walls on the map: they
+    may come from a person or a table top.
+  \item \emph{A glance before a detour.} If the map shows a wall at one side,
+    the sonar reads clear ahead, and Mickey or the person is in view, ROBU
+    stops and turns the head to that side. With 30\,cm or more of room there,
+    it takes the wall off the map and goes on. Otherwise it goes round (a
+    detour).
+  \item \emph{Looks at unseen floor.} While searching, ROBU looks at most three
+    times from one place, then goes somewhere else. This does not yet count
+    every look (T3 in Table~\ref{tab:follow-todo}).
+\end{itemize}
+
+\paragraph{Simulator.} The simulated sonar hears table tops when tilted up,
+and \texttt{SIM\_BAG=1} puts a bag that looks like a person next to Mickey.
+With the changes of 28 December 2026, Mickey or the person was tracked for
+70\,\% of the time it was carried (66\,\% before), and with the bag for
+65\,\% (52\,\% before). There were 6.9 detours per run (8.1 before), but about
+twice as many glances. Searches and bumps did not change measurably. A short
+level look while driving with the head up was tried and left off: it did not
+help.
+
+\paragraph{On the floor.} In the recording \texttt{20261228\_163829}
+(11.5\,min, 28 December 2026), ROBU chased no bags, and nearly every time it
+followed a person, there was one. In the recording before the changes it had
+followed a backpack for 23\,s. The Pi reported no low voltage; in the earlier
+recording it did 60\,\% of the time.
+
+\subsection{Following Mickey: to do}
 \label{sec:follow-todo}
 
-F0 to F2 in Table~\ref{tab:follow-todo} are made, with some changes, and so are
-three fixes from a second recording. They are tested in the simulator, not yet
-on the floor. F3 to F5 are still a plan.
-
-\paragraph{Made on 28 December 2026.} The recording of 15:15
-(\texttt{20261228\_151530}, 14\,min) showed new faults. The changes are:
+This is a plan. None of the changes in Table~\ref{tab:follow-todo} is made
+yet. They come from the same recording, where detours took 25\,\% of the time
+(166\,s):
 
 \begin{itemize}
-  \item \emph{No false pick-ups.} ROBU found Mickey on the floor with its head
-    turned, put the head straight before turning its body, and so lost Mickey
-    from the picture. It took that for a pick-up. Now, if its own movement took
-    Mickey out of the picture, it finishes the turn and looks there first.
-  \item \emph{Things are not people.} ROBU followed a backpack for 23\,s.
-    Something followed for 9\,s that never moves, with no Mickey seen, is now
-    let go.
-  \item \emph{F1.} Readings with the head tilted up put no walls on the map.
-    The short level look was tried and left off: it did not help.
-  \item \emph{F2.} With Mickey or the person in view and the way ahead clear,
-    ROBU glances at a wall at its side before it makes a detour.
-  \item \emph{No repeated looks.} After three looks at unseen floor from one
-    place, ROBU goes somewhere else. It had looked six times, for 19\,s.
-  \item \emph{F0.} The simulated sonar hears table tops when tilted up, and
-    \texttt{SIM\_BAG=1} puts a bag that looks like a person next to Mickey.
+  \item \emph{The person's feet, 2 detours, 36\,s.} ROBU put the person about
+    120\,cm away, heard their foot at 46\,cm, and drove round them.
+  \item \emph{Door frames and furniture at the side, about 6 detours, about
+    50\,s.} Mickey was in view through a gap, but the sonar heard the gap's
+    edge at 40--50\,cm.
+  \item \emph{Twelve false ``camera not turning'' alarms, 2\,s or more each.}
+    The head was turning. Blank walls and blur usually fooled the check. At
+    least once ROBU dropped a Mickey in plain view, for about 5\,s.
+  \item \emph{Repeated looks, about 14\,s.} ROBU looked six times from one
+    place, despite the limit of three.
+  \item \emph{Glances, up to 8 times, 1--4\,s each.} After a glance to the side,
+    ROBU sometimes took Mickey as picked up.
 \end{itemize}
-
-In the simulator, Mickey or the person was tracked for 70\,\% of the time it
-was carried (66\,\% before), and with the bag for 65\,\% (52\,\% before).
-There were fewer detours per run (6.9, before 8.1) but about twice as many
-glances, which makes F4 the next step. Searches and bumps did not change
-measurably.
-
-\paragraph{How following works.} Once ROBU has found Mickey, it keeps following
-it. When a person picks Mickey up, the head follows that person, and ROBU
-turns and drives after them. If the floor map shows a wall at one side while
-the sonar reads clear ahead, ROBU stops and glances at that side with the
-sonar. It then either takes the wall off the map or goes round it (a
-detour).
-
-\paragraph{What the morning's floor test showed.} In the recording of
-28~December 2026 (\texttt{20261228\_091822}, 2\,min 50\,s) ROBU lost the
-person completely only once. Most of the other time lost went on breaking
-off while Mickey or the person could still be seen or followed:
-
-\begin{itemize}
-  \item \emph{Lost at a pick-up, about 27\,s.} Mickey left through the top
-    right of the picture. ROBU lowered its head and looked at desk legs.
-  \item \emph{Three detours, about 35\,s.} Just before two of them, the
-    person and Mickey were in plain view.
-  \item \emph{Thirteen glances, about 15\,s.} Twelve found nothing. Each
-    stop cost 1--2\,s, and glances ended 9 of the 24 drives forward.
-  \item \emph{Standing still.} While following, ROBU stood half the time. It
-    averaged 32\,cm/s when driving.
-\end{itemize}
-
-One cause of the false walls is that the sonar sits on the head. When ROBU
-looks up at a person, the sonar measures the person, or furniture above the
-floor, and the map takes that for a wall. This was the case for 463 of the
-2106 readings put on the map (22\,\%). Four of the walls behind the glances
-could be traced in a replay, and three of them were put there with the head
-tilted up.
 
 \begin{table}[ht]
 \centering\small
-\begin{tabular}{p{0.6cm}p{5.4cm}p{4.9cm}p{4.6cm}}
+\begin{tabular}{p{0.6cm}p{6.0cm}p{4.3cm}p{4.6cm}}
 \toprule
 & What & Tested how & Done when \\
 \midrule
-F0 & The simulator: a sonar on a tilted head hears the person and furniture
-  above the floor & Compared with the recording & It makes false walls about
-  as often as the recording \\
-F1 & No walls on the floor map from readings with the head tilted up. While
-  driving with the head up, a short level look every so often, so that low
-  things ahead are still seen & Replay of the recording; simulator & Fewer
-  glances and detours; no more bumps \\
-F2 & No detour while the person or Mickey is in plain view: wait, or edge
-  toward them & Simulator with a carried Mickey & Fewer detours; tracked for
-  more of the time; no more bumps \\
-F3 & After a pick-up, look first where Mickey left the picture: the head
-  stays up and turns to that side, and looks lower only after that &
-  Simulator with quick pick-ups; floor test & Found again within a few
-  seconds \\
-F4 & Cheaper glances: only for walls put on the map recently, and not again
+T1 & Stop at the person's feet: something close where the person is in the
+  picture is the person, so wait there & Simulator with a carried Mickey &
+  No detour round the person \\
+T2 & The camera check: trust it only when the picture has enough detail, and
+  never drop a Mickey in view & Replay of the recordings & No false alarms; a
+  camera that is really stuck is still found \\
+T3 & The limit of three looks counts every kind of look & Simulator & Never
+  more than three from one place \\
+T4 & Mickey leaving the picture because of a glance is never a pick-up &
+  Replay; simulator & No pick-up right after a glance \\
+T5 & Door frames: with Mickey in view through the gap, steer slightly away
+  from the edge and go through slowly, instead of a detour & Simulator, then a
+  floor test of its own & Fewer detours; no more bumps \\
+\midrule
+T6 & After a pick-up, look first where Mickey left the picture, with the head
+  up, and lower only after that & Simulator with quick pick-ups; floor test &
+  Found again within a few seconds \\
+T7 & Cheaper glances: only for walls put on the map recently, and not again
   straight after a clear one & Simulator & Less time standing still; no more
   bumps \\
-F5 & Smoother driving: steer toward the person while moving, instead of
+T8 & Smoother driving: steer toward the person while moving, instead of
   stop, turn, go & Simulator, then a floor test of its own & ROBU stands
   still for much less than half the time \\
 \bottomrule
 \end{tabular}
-\caption{The plan for following a carried Mickey, in order.}
+\caption{The plan for following Mickey, in order. T6 to T8 are left from the
+  earlier plan (F3 to F5).}
 \label{tab:follow-todo}
 \end{table}
 
-A floor test of what is made comes first, then F3 and F4. F5 is the largest
-change and comes last, on its own. An earlier version, in which ROBU turned
-and drove while the head followed Mickey, never settled on it.
+T1 to T4 are small and come first, together. T5 may save the most time but
+could cause bumps, so it comes on its own. T8 is the largest change and comes
+last. An earlier version, in which ROBU turned and drove while the head
+followed Mickey, never settled on it.
 
-\paragraph{Also open.}
+\paragraph{Also open.} False walls also stop ROBU while it is still
+searching. In one test it turned away from a far-off Mickey because of one.
+The glance could be used there too.
+
+\subsection{How good ROBU is: published results, targets and a fixed test}
+\label{sec:benchmark}
+
+No standard benchmark fits a robot like ROBU. Two kinds of published test come
+close: finding an object in a home, and following a person.
+Table~\ref{tab:benchmark} sets ROBU beside them. The comparison is rough. The
+home-search robot was a Hello Robot Stretch with a depth camera, and the
+following benchmark is a simulation with crowds that also counts collisions.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{p{3.6cm}p{5.6cm}p{6.0cm}}
+\toprule
+& Published & ROBU, 28 December 2026 \\
+\midrule
+Finding an object in a home & 80\,\% (classical) and 90\,\% (modular
+  learning), over 6 real homes \cite{gervet2022} & 70\,\% within 10\,min: 347
+  of 494 \emph{simulated} searches \\
+Following a person & 52\,\% of runs for the best method \cite{ye2026} & Not
+  measured: needs the fixed test below \\
+Target found again after a loss & Used as a measure \cite{ye2026}; no figure
+  compared here & 17 of 22 losses of over 3\,s ended within 10\,s \\
+Reaction time & 21--84\,ms, computing only \cite{ye2026} & About 200\,ms,
+  mostly the video's delay \\
+\bottomrule
+\end{tabular}
+\caption{ROBU beside published results. The losses are from the recording
+  \texttt{20261228\_163829}, without 4 in which Find Mickey was switched
+  off.}
+\label{tab:benchmark}
+\end{table}
+
+\paragraph{What the hardware should allow.} The targets in
+Table~\ref{tab:targets} are estimates from the parts' specifications
+(Table~\ref{tab:components}) and the recordings, not measurements.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{p{4.6cm}p{2.6cm}p{2.4cm}p{5.4cm}}
+\toprule
+& Now & Target & Limited by \\
+\midrule
+Finds Mickey within 10\,min & 70\,\% (simulated) & 80--85\,\% & Knowing where
+  it is: wheel sensors only \\
+Mickey seen in the last 3\,s, once found & 54\,\% & 70--80\,\% & Detours,
+  glances, Mickey hidden in a hand \\
+Found again within 10\,s & 77\,\% & 85--90\,\% & The search after a loss \\
+Top speed while following & 0.6\,m/s & 0.6--0.8\,m/s & Reaction time and
+  sonar, not the motors \\
+Distance it follows Mickey from & 4--6\,m & 4--6\,m & 640-pixel video, size of
+  the doll \\
+\bottomrule
+\end{tabular}
+\caption{ROBU now, and what its hardware should allow (estimates).}
+\label{tab:targets}
+\end{table}
+
 \begin{itemize}
-  \item False walls also stop ROBU while it is still searching. In one test
-    it turned away from a far-off Mickey because of one. If the glance keeps
-    working on the floor, use it there too.
-  \item Test with a charged battery. The Pi reported low voltage for about
-    80\,\% of this test, and the camera twice seemed not to turn when told
-    to.
+  \item \emph{Speed.} ROBU reaches 0.6\,m/s at about half power. In the
+    0.2\,s before it can react it travels 12\,cm. People walk at about
+    1.3\,m/s, so ROBU can follow a slow stroll, not a normal walk.
+  \item \emph{View.} The camera sees 50 degrees. At 1\,m, someone walking
+    sideways leaves the picture in about 0.4\,s, so quick pick-ups are hard.
+  \item \emph{Sonar.} Its beam of about 15 degrees cannot tell a door frame at
+    the side from a wall ahead. This causes many of the detours.
+  \item \emph{Computing.} The Pi~3 is not the limit: the Mac runs the detector,
+    on about 24 pictures a second.
 \end{itemize}
+
+\paragraph{Hardware that would help, best value first.}
+\begin{enumerate}
+  \item Two or three small laser distance sensors (VL53L0X type), ahead and to
+    the sides: walls and door frames measured without turning the head.
+  \item A gyro (MPU6050 type): better turn angles, so a better map and better
+    searches.
+  \item A wide-angle camera: people stay in view longer, but Mickey looks
+    smaller far away.
+\end{enumerate}
+The changes T1 to T5 in Table~\ref{tab:follow-todo} cost nothing and come
+first.
+
+\paragraph{The fixed test.} Repeating the same test shows whether a change
+really helped. It has two parts, with charged batteries and recording on
+(key \texttt{r}), one recording for each part:
+
+\begin{enumerate}
+  \item \emph{Ten searches.} Choose five places for Mickey, at least two of
+    them in another room, and two starting places for ROBU. Mark them with
+    tape. Run each pair once, for at most 10\,min. A search succeeds when ROBU
+    stops near Mickey.
+  \item \emph{Ten carries.} With ROBU next to Mickey, pick Mickey up, walk the
+    same marked route of about 5\,m at a slow stroll, through one doorway, and
+    set Mickey down. A carry succeeds when ROBU is within 1.5\,m of Mickey
+    30\,s after it is set down.
+\end{enumerate}
+
+For each part, note:
+\begin{itemize}
+  \item how many of the ten succeeded;
+  \item the time each took;
+  \item bumps, and times someone had to step in (either makes that run a
+    failure);
+  \item the light, the floor and which people were in the room.
+\end{itemize}
+
+Ten runs only show large differences: 7 of 10 and 9 of 10 can be the same
+robot on a different day. The script
+\texttt{\textasciitilde/ROBU\_runs/analysis/20261228\_bench/bench.py}, given a
+recording's name, prints how long Mickey was in view, the losses and the
+speeds.
 
 \clearpage
 \section{S-SLAM: knowing where ROBU is}
@@ -1628,6 +1750,12 @@ microphone, then the carpet.
 \bibitem{galvezlopez2012} D.~G\'alvez-L\'opez and J.~D. Tard\'os, ``Bags of
   binary words for fast place recognition in image sequences,'' \emph{IEEE
   Transactions on Robotics}, 28(5), pp.~1188--1197, 2012.
+\bibitem{gervet2022} T.~Gervet, S.~Chintala, D.~Batra, J.~Malik and
+  D.~S. Chaplot, ``Navigating to objects in the real world,'' arXiv:2212.00922,
+  2022.
+\bibitem{ye2026} H.~Ye, T.~Zeng, J.~Peng et~al., ``Follow-Bench 2.0: An
+  end-to-end 3D benchmark for socially-aware robot person following,''
+  arXiv:2611.32579, 2026.
 \end{thebibliography}
 
 \end{document}

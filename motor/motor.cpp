@@ -23,15 +23,15 @@ using namespace std;
 GOPI::GOPI()
 {
 	cout << " GPIO pins exported" << endl;
-	gpio12->export_gpio();
-	gpio16->export_gpio();
-	gpio19->export_gpio();
-	gpio26->export_gpio();
+	right_back->export_gpio();
+	left_back->export_gpio();
+	left_fwd->export_gpio();
+	right_fwd->export_gpio();
 	cout << " Set GPIO pin directions" << endl;
-	gpio12->setdir_gpio("out");
-	gpio16->setdir_gpio("out");
-	gpio19->setdir_gpio("out");
-	gpio26->setdir_gpio("out");
+	right_back->setdir_gpio("out");
+	left_back->setdir_gpio("out");
+	left_fwd->setdir_gpio("out");
+	right_fwd->setdir_gpio("out");
 	cout << " Set pin mode for PWM speed control" << endl;
 	pinMode(13, PWM_OUTPUT);
 	pinMode(18, PWM_OUTPUT);
@@ -156,17 +156,17 @@ void CameraHead::move(double pan, double tilt)
 }
 
 // ---- direction pins ----
-void GOPI::set_pins(int p12, int p16, int p19, int p26)
+void GOPI::set_pins(int r_back, int l_back, int l_fwd, int r_fwd)
 {
 	// pins turning off first, so a wheel never has both of its pins on together
-	if (!p12) gpio12->setval_gpio(0);
-	if (!p16) gpio16->setval_gpio(0);
-	if (!p19) gpio19->setval_gpio(0);
-	if (!p26) gpio26->setval_gpio(0);
-	if (p12) gpio12->setval_gpio(1);
-	if (p16) gpio16->setval_gpio(1);
-	if (p19) gpio19->setval_gpio(1);
-	if (p26) gpio26->setval_gpio(1);
+	if (!r_back) right_back->setval_gpio(0);
+	if (!l_back) left_back->setval_gpio(0);
+	if (!l_fwd) left_fwd->setval_gpio(0);
+	if (!r_fwd) right_fwd->setval_gpio(0);
+	if (r_back) right_back->setval_gpio(1);
+	if (l_back) left_back->setval_gpio(1);
+	if (l_fwd) left_fwd->setval_gpio(1);
+	if (r_fwd) right_fwd->setval_gpio(1);
 }
 void GOPI::drive_pins(int direction)
 {
@@ -221,19 +221,19 @@ void GOPI::cleanGPIO()
 {
 	cout << "App Stopped" << endl;
 	cout << "unexporting pins" << endl;
-	gpio12->unexport_gpio();
-	gpio16->unexport_gpio();
-	gpio19->unexport_gpio();
-	gpio26->unexport_gpio();
+	right_back->unexport_gpio();
+	left_back->unexport_gpio();
+	left_fwd->unexport_gpio();
+	right_fwd->unexport_gpio();
 	cout << "deallocating GPIO Objects" << endl;
-	delete gpio12;
-	delete gpio16;
-	delete gpio19;
-	delete gpio26;
-	gpio12 = 0;
-	gpio16 = 0;
-	gpio19 = 0;
-	gpio26 = 0;
+	delete right_back;
+	delete left_back;
+	delete left_fwd;
+	delete right_fwd;
+	right_back = 0;
+	left_back = 0;
+	left_fwd = 0;
+	right_fwd = 0;
 	
 	pwmWrite(13,0);
 	pwmWrite(18,0);	

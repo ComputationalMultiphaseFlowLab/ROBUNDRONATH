@@ -88,7 +88,7 @@ build/floor_vision.o: vision/floor_vision.cpp vision/floor_vision.h | build
 	$(CXX) -O2 -c vision/floor_vision.cpp $(OPENCV_FLAGS) -o $@
 
 # Burst calibration on ROBU: wheel encoder counts per motor burst at several powers
-BURSTCAL: tools/burst_cal.cpp
+BURSTCAL: tools/burst_cal.cpp motor/gpio_pin.h
 	g++ -O2 -Wall tools/burst_cal.cpp -lwiringPi -lpthread -o burst_cal.exe
 
 # straight_cal (on ROBU): measure the wheel power ratios for driving straight -> wheel_cal.txt
