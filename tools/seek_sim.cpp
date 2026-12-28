@@ -580,6 +580,9 @@ int main(int argc, char** argv) {
     MAP_TURN_CM_DEG = envi("SIM_TURN_COST", lround(MAP_TURN_CM_DEG * 100)) / 100.0;   // (hundredths of a cm per degree)
     MAP_LEG_SHORT_CM = envi("SIM_LEG_SHORT", lround(MAP_LEG_SHORT_CM));
     SEEK_PURSUE_MAP_RECENT_MS = (unsigned)envi("SIM_PURSUE_RECENT_S", SEEK_PURSUE_MAP_RECENT_MS / 1000) * 1000;
+    SEEK_PURSUE_GLANCE = envi("SIM_GLANCE", SEEK_PURSUE_GLANCE) != 0;
+    SEEK_GLANCE_DEG = envi("SIM_GLANCE_DEG", SEEK_GLANCE_DEG);
+    SEEK_GLANCE_CLEAR_CM = envi("SIM_GLANCE_CM", SEEK_GLANCE_CLEAR_CM);
     SEEK_PURSUE_SONAR_FREE = envi("SIM_SONAR_FREE", SEEK_PURSUE_SONAR_FREE) != 0;
     SEEK_LOOK_NEW = (int)envi("SIM_LOOK_NEW", SEEK_LOOK_NEW);
     SEEK_FLOOR_MAP = envi("SIM_FLOOR_MAP", SEEK_FLOOR_MAP) != 0;
@@ -973,6 +976,12 @@ int main(int argc, char** argv) {
                 }
             }
             was_arrived = code == 7;
+            if (static int hits0 = 0; robu.hits > hits0) {
+                hits0 = robu.hits;
+                char t[96];
+                snprintf(t, sizeof(t), "SIM: ROBU bumped into something (%s, dir %d)", MickeySeeker::text(code), robu.cur_dir);
+                events.push_back({now / 1000.0, t});
+            }
             if (!move_on && arrived_since && now - arrived_since > 4000 && hypot(mx - robu.x, my - robu.y) < 90) finished = true;
             string rm = room_of(robu.x, robu.y);
             if (room_path.empty() || room_path.back().second != rm) room_path.push_back({now / 1000.0, rm});

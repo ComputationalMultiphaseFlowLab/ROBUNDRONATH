@@ -244,6 +244,14 @@ struct ExploreMap {
             }
         return m;
     }
+    // a lane's walls (l: 0 right, 1 middle, 2 left) within cm ahead taken off the map: looked at, nothing there
+    void clear_lane(int l, double x, double y, double world_deg, double cm) {
+        double a = world_deg * M_PI / 180, c = cos(a), s = sin(a), side = (l - 1) * MAP_BUMP_HALF_CM;
+        for (double r = 12; r <= cm; r += MAP_CELL_CM / 2) {
+            int i, j;
+            if (cell(x + r * c - side * s, y + r * s + side * c, i, j) && blocked(i, j)) fresh(at(i, j)) = MAP_OCC_FREE;
+        }
+    }
     // what lanes_blocked found, in words (for the ride's record): each lane's nearest wall, what put it there and when
     std::string lanes_why(double x, double y, double world_deg, double cm, unsigned recent_ms = 0) const {
         static const char* LANE[3] = {"right", "middle", "left"};

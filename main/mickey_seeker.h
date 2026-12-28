@@ -234,6 +234,14 @@ static const double   SEEK_PURSUE_GO_CM = 85, SEEK_PURSUE_HOLD_CM = 65;   // dri
 static const double   SEEK_PURSUE_CARRIER_GO_CM = 130, SEEK_PURSUE_CARRIER_HOLD_CM = 100;   // a person: further off
 static const unsigned SEEK_PURSUE_BLIND_MS = 500;   // the doll unseen this long: no driving (turning still)
 static unsigned       SEEK_PURSUE_MAP_RECENT_MS = 30000;   // following the doll: only map walls put there this recently
+// a wall on the map at a side and the sonar clear ahead: ROBU stops and the head looks at that side (ride
+// 20261228_084853: the walls were Mickey itself, a person, echoes put down wrongly; each cost a DETOUR of 5-10 s and
+// twice the person). Nothing within GLANCE_CLEAR_CM there: the wall is taken off the map and ROBU goes on
+static bool           SEEK_PURSUE_GLANCE = true;
+static double         SEEK_GLANCE_DEG = 55;      // that far aside (a wall alongside is still heard, not glanced off)
+static double         SEEK_GLANCE_CLEAR_CM = 30;
+static const int      SEEK_GLANCE_READS = 3;     // this many readings, the nearest counts
+static const unsigned SEEK_GLANCE_MAX_MS = 1200; // no answer in this: round it
 static bool           SEEK_PURSUE_SONAR_FREE = false;   // following the doll, the sonar clear: only map walls within SEEK_PURSUE_VEER_CM
 static const double   SEEK_PURSUE_NEAR_CLEAR_CM = 20;   // the bumper stops this far short of the doll
 static const double   SEEK_PURSUE_BUMP_CLEAR_CM = 40;   // the map's bumper ignores walls this near the doll
@@ -899,6 +907,9 @@ private:
     bool sonar_ok_ = false;
     unsigned reacquire_ms_ = SEEK_REACQUIRE_MS, motion_at_ = 0, settle_t_ = 0, pend_at_ = 0;
     int pending_ = 0;            // PURSUE: a move waiting for the head to be straight ahead: 1 drive, 2 spin
+    int glance_ = 0, glance_n_ = 0;   // looking at a wall on the map: the lanes still to look at (lanes_blocked), readings
+    unsigned glance_at_ = 0;
+    double glance_cm_ = 0, glance_reach_ = 0;
     double pending_tilt_ = 90;   // this telemetry's reading is fresh and from a head about level (not the floor)
     double head_tilt() const { return head_mine_ ? sent_tilt_ : v_.head_tilt; }
     unsigned pursue_t_ = 0, stall_at_ = 0, pursue_detour_end_ = 0, pursue_detour_end2_ = 0, ahead_clear_t_ = 0;
@@ -1188,6 +1199,7 @@ private:
             last_dist_ > 0 ? (" (" + std::to_string((int)last_dist_) + " cm)").c_str() : "");
         enter(PURSUE, now, false);   // the head: Follow Mickey's
         pursue_spin_ = drive_on_ = pursue_near_ = false;
+        glance_ = 0;
         pending_ = 0;
         pursue_carrier_ = pursue_had_carrier_ = v_.carrier && !v_.seen;
         pursue_t_ = now;
@@ -1209,10 +1221,40 @@ private:
         if (d != 1) balance = 0;
         if (d == 1) steer_at_ = now - SEEK_STEER_STEP_MS;
     }
+    // PURSUE, stopped for a wall on the map the sonar does not hear ahead: the head looks at each side it is on
+    void glance(unsigned now, bool fresh, double cm, double head) {
+        motion(0, now);
+        int l = glance_ & 1 ? 0 : 2;   // the lane: right, left
+        head_mine_ = true;
+        pan = (int)lround(90 + (l - 1) * SEEK_GLANCE_DEG);
+        tilt = 90;
+        if (now - glance_at_ >= SEEK_GLANCE_MAX_MS) glance_cm_ = 0;   // no answer
+        else if (fabs(head - pan) > 3 || now - last_edge_ < 100) { glance_n_ = 0; return; }
+        else {
+            if (!fresh || cm <= 0) return;
+            if (!glance_n_++) glance_cm_ = 1e9;   // (the first: pinged while the head was still turning, perhaps)
+            else glance_cm_ = std::min(glance_cm_, cm);
+            if (glance_n_ <= SEEK_GLANCE_READS) return;
+        }
+        glance_n_ = 0;
+        glance_at_ = now;
+        if (glance_cm_ < SEEK_GLANCE_CLEAR_CM) {
+            say("a wall on the %s, looked at (%.0f cm): going round it\n", l ? "left" : "right", glance_cm_);
+            glance_ = 0;
+            detour_pursuit_ = true;
+            rest(N_DETOUR, now);
+            return;
+        }
+        say("no wall on the %s after all (%.0f cm there): on after Mickey\n", l ? "left" : "right", glance_cm_);
+        map_.clear_lane(l, x_, y_, heading_, glance_reach_);
+        glance_ &= ~(1 << l);
+        if (!glance_) { head_straight(v_.head_tilt); settle_t_ = now; }   // a fresh view of Mickey, then on
+    }
     // PURSUE: each telemetry. Follow Mickey aims the head; the body turns and drives toward it
     void pursue(unsigned now, bool fresh, double cm, double head) {
         loose_stop = true;
         stop_cm = SEEK_STOP_CM;
+        if (glance_) { glance(now, fresh, cm, head); return; }
         bool carrier = v_.carrier && !v_.seen, track = !carrier && v_.track_ok;   // (carried off: after the person)
         pursue_carrier_ = carrier;
         if (carrier) pursue_had_carrier_ = true;   // (lost now: carried off, not too close to see)
@@ -1409,6 +1451,15 @@ private:
         if (lanes == 1 && !side_near) veer = -SEEK_PURSUE_VEER;        // the right side: to the left (the right wheel faster)
         else if (lanes == 4 && !side_near) veer = SEEK_PURSUE_VEER;    // the left side: to the right
         else if (lanes) {
+            if (SEEK_PURSUE_GLANCE && sonar_clear && (lanes & 5) && !real_near &&
+                !obs_lanes(std::min(SEEK_OBS_AHEAD_CM, d < 0 ? 1e9 : d - SEEK_PURSUE_NEAR_CLEAR_CM), now)) {
+                stop_drive(now);
+                glance_ = lanes & 5;
+                glance_reach_ = reach;
+                glance_at_ = now;
+                glance_n_ = 0;
+                return;
+            }
             say("a wall on the floor map just ahead (Mickey %.0f cm): going round it\n", d);
             // why, for the ride's record: needless ones on open floor (ride 20261228_082455: four, the sonar clear)
             std::string why = check ? map_.lanes_why(x_, y_, heading_, reach, SEEK_PURSUE_MAP_RECENT_MS) : "";
