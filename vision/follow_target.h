@@ -34,6 +34,7 @@
 // focal length (692 px at 640 wide) says.
 #ifndef FOLLOW_TARGET_H
 #define FOLLOW_TARGET_H
+#define FOLLOW_TARGET_CHASE 1  // chase
 #define FOLLOW_TARGET_BODY 1   // body(), carrier(), track_pan(): ROBU's turns taken out, the person carrying the doll
 
 #include "yolox_detector.h"
@@ -217,6 +218,16 @@ struct FollowTarget {
     static constexpr unsigned CARRIER_GONE_MS = 150;   // ... and the doll unseen this long (a missed frame or two: no)
     static constexpr double CARRIER_GATE_PX = 160, CARRIER_W_CM = 45;
     static constexpr unsigned CARRIER_LOST_MS = 2500;
+    // CHASE (ride 20261228_000545: Mickey lifted in 0.5 s and out of the side of the picture 0.5 s later, 8 times
+    // lost: the person's box seen once or never, the head then straight ahead for seconds). The doll gone at the
+    // picture's edge or moving fast is carried off, a person seen or not; its speed is the carrier's to begin with;
+    // unseen, the head looks on the side they went to (CHASE_LOOK_DEG, CHASE_DWELL_MS each), and whoever shows there
+    // is them (the gate opens CHASE_GATE_PX_S)
+    static constexpr double CHASE_FAST_DEG_S = 25, CHASE_MAX_DEG_S = 60, CHASE_GATE_PX_S = 500;
+    static constexpr unsigned CHASE_UNSEEN_MS = 300, CHASE_DWELL_MS = 400, CHASE_LOST_MS = 3500;
+    unsigned carrier_lost_ms() const { return chase ? CHASE_LOST_MS : CARRIER_LOST_MS; }
+    double chase_from_ = 90;               // their direction (in the room) when last seen
+    double carrier_side_ = 0;              // the way they went: + left, - right
     // The head is 3.6 cm over the floor: a standing person never fits the frame. What matters is the doll in their
     // hands (CARRIER_HANDS_CM up) and set down at their feet (CARRIER_FEET_CM, its middle): both in view (far
     // enough), the head aims between them; closer (about 1 m), it looks them up and down, dwelling CARRIER_DWELL_MS
@@ -279,7 +290,7 @@ struct FollowTarget {
     }
     // a person carrying the doll is being followed (CARRIER): their direction now (servo pan, ahead 90) and distance
     bool carrier(unsigned now, double& pan, double& dist) const {
-        if (!on || !carrier_ || now - carrier_seen_ > CARRIER_LOST_MS) return false;
+        if (!on || !carrier_ || now - carrier_seen_ > carrier_lost_ms()) return false;
         pan = cp_.x - bw(now);
         dist = cd_.x;
         return true;
@@ -309,6 +320,7 @@ struct FollowTarget {
     bool verified() const { return alive_ && verified_; }
     bool doubted() const { return alive_ && !verified_ && near_n_ >= VERIFY_DOUBT_N; }
     void reject() { rejected_ = true; }
+    bool chase = true;       // see CHASE; false: as before it (the simulator's comparison)
     bool verify_on = true;   // false: every box counts as verified (as before VERIFY; the simulator's comparison)
     bool rejected() const { return alive_ && rejected_; }
 
@@ -460,6 +472,17 @@ struct FollowTarget {
                 static const double at[4] = {0, 0.5, 1, 0.5};
                 want_t = th + (tf - th) * at[((now - carrier_t0_) / CARRIER_DWELL_MS) % 4];
             }
+            unsigned gone = now - carrier_seen_;
+            if (chase && gone > CHASE_UNSEEN_MS) {   // out of the picture: on the side they went to, then the other
+                static const double CHASE_LOOK_DEG[6] = {25, 55, 85, 40, -30, -60};
+                double s = carrier_side_ >= 0 ? 1 : -1;
+                int i = std::min(5u, (gone - CHASE_UNSEEN_MS) / CHASE_DWELL_MS);
+                aim = std::max(15.0, std::min(165.0, chase_from_ - bw(now) + s * CHASE_LOOK_DEG[i]));
+                want_t = 78;   // legs and hands from 1 m on
+                if (std::fabs(aim - pan) < DEADBAND_DEG && std::fabs(want_t - tilt) < DEADBAND_DEG) return false;
+                return move(aim, std::min(tilt_max, want_t), now, pan, tilt, tilt_max);
+            }
+            chase_from_ = cp_.x;
             double ep = aim - pan, et = std::min(tilt_max, want_t) - tilt;
             if (std::fabs(ep) < DEADBAND_DEG) ep = 0;
             if (std::fabs(et) < DEADBAND_DEG) et = 0;
@@ -594,7 +617,7 @@ struct FollowTarget {
             return s;
         }
         char s[96];
-        if (carrier_ && (!alive_ || now - seen_at_ > COAST_MS) && now - carrier_seen_ < CARRIER_LOST_MS) {
+        if (carrier_ && (!alive_ || now - seen_at_ > COAST_MS) && now - carrier_seen_ < carrier_lost_ms()) {
             snprintf(s, sizeof(s), "follow Mickey: following the person carrying it, %.0f cm%s", cd_.x,
                      carrier_close_ ? " (looking them up and down)" : "");
             return s;
@@ -709,7 +732,7 @@ private:
     }
     // a box that may be the doll carried: a carrier followed, or inside a person's box just now
     bool carried(const cv::Rect& b, unsigned now) const {
-        if (carrier_ && now - carrier_seen_ < CARRIER_LOST_MS) return true;
+        if (carrier_ && now - carrier_seen_ < carrier_lost_ms()) return true;
         for (const auto& q : persons_)
             if (now - q.first < 200 && (q.second & b).area() > 0.5 * b.area()) return true;
         return false;
@@ -729,13 +752,22 @@ private:
             const cv::Rect* by = nullptr;
             for (const auto& q : persons_)
                 if (now - q.first < CARRIER_NEAR_MS && person_near(q.second, last_doll_box_)) by = &q.second;
-            if (!by) return false;
+            const cv::Rect& lb = last_doll_box_;
+            bool edge = lb.x <= 2 || lb.y <= 2 || lb.x + lb.width >= frame_w - 2;
+            if (!by && !(chase && (edge || std::fabs(fp_.v) > CHASE_FAST_DEG_S))) return false;
+            if (!by) by = &lb;   // nobody seen with it: from where it was itself
             carrier_ = true;
             carrier_t0_ = now;
             carrier_close_ = false;
             double cx = by->x + by->width / 2.0;
             cp_.reset(hp - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI + bw(tc), sq(3), 400);
-            cd_.reset(std::max(40.0, f * CARRIER_W_CM / std::max(1, by->width)), sq(40), 400);
+            cd_.reset(by == &lb ? std::max(40.0, fd_.x) : std::max(40.0, f * CARRIER_W_CM / std::max(1, by->width)), sq(40), 400);
+            carrier_side_ = 0;
+            if (chase) {
+                cp_.v = std::max(-CHASE_MAX_DEG_S, std::min(CHASE_MAX_DEG_S, fp_.v));
+                double off = frame_w / 2.0 - (lb.x + lb.width / 2.0);   // left of the middle: +
+                carrier_side_ = std::fabs(fp_.v) > CHASE_FAST_DEG_S ? fp_.v : off;
+            }
             t_c_ = tc;
             carrier_seen_ = now;
         }
@@ -748,6 +780,7 @@ private:
         double xp = frame_w / 2.0 + f * std::tan((hp - (cp_.x - bw(tc))) * M_PI / 180);
         const cv::Rect* best = nullptr;
         double bm = CARRIER_GATE_PX;
+        if (chase && now - carrier_seen_ > CHASE_UNSEEN_MS) bm += CHASE_GATE_PX_S * (now - carrier_seen_) / 1000.0;
         for (const cv::Rect& r : now_p) {
             double m = std::fabs(r.x + r.width / 2.0 - xp);
             if (m < bm) { bm = m; best = &r; }
@@ -765,12 +798,14 @@ private:
             if (!cut) cd_.update(std::max(30.0, f * CARRIER_W_CM / std::max(1, best->width)), sq(0.25 * cd_.x));
             else cd_.update(std::min(cd_.x, 60.0), sq(30));
             carrier_seen_ = now;
+            if (std::fabs(cp_.v) > 10) carrier_side_ = cp_.v;
+            else if (cl != cr) carrier_side_ = cl ? 1 : -1;
             // they have the doll: seen again on them (or set down by them) it is the verified doll still
             verified_at_ = now;
             verified_pan_ = cp_.x;
             verified_tilt_ = 88;
         }
-        if (now - carrier_seen_ > CARRIER_LOST_MS) { carrier_ = false; return false; }
+        if (now - carrier_seen_ > carrier_lost_ms()) { carrier_ = false; return false; }
         return true;
     }
     std::deque<Sighting> sightings_;

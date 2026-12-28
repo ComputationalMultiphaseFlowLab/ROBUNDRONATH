@@ -69,7 +69,9 @@ bool person_on = false, hold_back = false;
 double person_x = 0, person_y = 0, person_face = 0;
 double PERSON_P = 0.85, HOLD_BACK = 0.4;
 const double PERSON_H_CM = 170, PERSON_W_CM = 45, HANDS_CM = 80;
-const unsigned PERSON_LEAD_MS = 1500, LIFT_MS = 1200;
+const unsigned PERSON_LEAD_MS = 1500;
+unsigned LIFT_MS = 1200;                     // SIM_LIFT_MS, SIM_CARRY_V (cm/s, the slowest; to twice that): ride
+double CARRY_V = 0;                          // 20261228_000545: lifted in 0.5 s, out of the picture 0.5 s later
 const double SPECULAR_DEG = 40;              // the sonar hears a wall only within this of square on (or its corners)
 const double THIN_HEARD_CM = 25;             // ... and a thin leg only this close
 double ray(double x, double y, double a, bool sonar) {
@@ -694,6 +696,12 @@ int main(int argc, char** argv) {
     if (getenv("SIM_MOVE_HIT")) MOVE_HIT = atof(getenv("SIM_MOVE_HIT"));
     if (getenv("SIM_MOVE_VERIFY")) MOVE_VERIFY = atof(getenv("SIM_MOVE_VERIFY"));
     if (getenv("SIM_GENERAL_SCALE")) GENERAL_SCALE = atof(getenv("SIM_GENERAL_SCALE"));
+    if (getenv("SIM_LIFT_MS")) LIFT_MS = atoi(getenv("SIM_LIFT_MS"));
+    if (getenv("SIM_CARRY_V")) CARRY_V = atof(getenv("SIM_CARRY_V"));
+#ifdef FOLLOW_TARGET_CHASE
+    if (getenv("SIM_CHASE")) follow.chase = SEEK_PURSUE_HEAD_CHASE = atoi(getenv("SIM_CHASE")) != 0;
+    if (getenv("SIM_CHASE_TURN")) SEEK_PURSUE_CHASE_TURN_DEG = atof(getenv("SIM_CHASE_TURN"));
+#endif
     std::mt19937 mrng(seed * 92821 + 3);
     auto mU = [&]() { return uniform_real_distribution<double>(0, 1)(mrng); };
     double m_tx = 0, m_ty = 0, m_v = 0; unsigned m_rest_until = 0; bool m_started = false;
@@ -716,7 +724,7 @@ int main(int argc, char** argv) {
             bool ok = true;
             for (auto& w : walls) if (seg_dist(x, y, w) < 30) { ok = false; break; }
             if (!ok) continue;
-            m_tx = x; m_ty = y; m_v = 20 + 40 * mU();
+            m_tx = x; m_ty = y; m_v = CARRY_V > 0 ? CARRY_V * (1 + mU()) : 20 + 40 * mU();
             return true;
         }
         return false;

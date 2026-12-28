@@ -239,6 +239,10 @@ static const double   SEEK_PURSUE_VEER_CM = 18;      // unless it is this close 
 static const unsigned SEEK_PURSUE_DETOUR_MS = 1500;  // a DETOUR from PURSUE ends on the verified doll after this
 static const unsigned SEEK_PURSUE_DETOUR_AGAIN_MS = 20000;   // ... unless one did within this (then SEEK_DETOUR_MIN_MS)
 static const unsigned SEEK_STALL_MS = 3000;          // a stalled wheel acted on at most this often
+// carried off, ROBU still: the head follows the person, ROBU turns only past CHASE_TURN (ride 20261228_000545: held
+// straight ahead, the head let them out of the picture within half a second)
+static bool           SEEK_PURSUE_HEAD_CHASE = true;
+static double         SEEK_PURSUE_CHASE_TURN_DEG = 25;
 static const unsigned SEEK_PURSUE_REACQUIRE_MS = 3000;
 static const unsigned SEEK_PURSUE_MOTION_MS = 300;
 static const unsigned SEEK_PURSUE_SETTLE_MS = 350;   // after a spin or a stop: still this long, and a sighting taken since
@@ -1296,14 +1300,16 @@ private:
             }
             return;
         }
-        head_straight(t_drive);   // still too: the doll found with the head turned, ROBU turns to it, not the head
+        bool chase = SEEK_PURSUE_HEAD_CHASE && carrier;
+        if (chase) head_mine_ = false;   // (Follow Mickey's: after the person)
+        else head_straight(t_drive);   // still too: the doll found with the head turned, ROBU turns to it, not the head
         bool seen_since = v_.meas_t && (int)(v_.meas_t - settle_t_) > 0;
         bool settled = now - settle_t_ >= SEEK_PURSUE_SETTLE_MS &&
                        (carrier || seen_since || now - settle_t_ >= SEEK_PURSUE_UNSEEN_MS);
         if (!settled) return;   // a fresh view first (not in the picture after all: where it is reckoned to be)
         double bm = fresh_meas ? v_.meas_pan - 90 : b;   // as measured, ROBU still
         bool holding = !go_on;
-        double turn_at = holding ? SEEK_PURSUE_TURN_DEG : SEEK_PURSUE_AHEAD_DEG;   // (near and still: the head follows)
+        double turn_at = chase && holding ? SEEK_PURSUE_CHASE_TURN_DEG : holding ? SEEK_PURSUE_TURN_DEG : SEEK_PURSUE_AHEAD_DEG;   // (near and still: the head follows)
         if (fabs(bm) > turn_at) {
             if (!turn_since_) turn_since_ = now ? now : 1;
             if (now - turn_since_ >= SEEK_PURSUE_TURN_MS) {
