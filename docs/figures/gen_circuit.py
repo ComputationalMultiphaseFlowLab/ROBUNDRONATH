@@ -7,7 +7,9 @@ own scale; positions are arranged for clarity, with the front of ROBU at the top
 
 Confirmed on the robot: every Pi signal pin and what it drives, the servo channels.
 Inferred from photographs: power wiring (net labels), the echo voltage divider.
-Assumed: which L298N input/channel each Pi pin reaches.
+Read from the photographs of 2026-12-28 by wire colour: which L298N input each Pi pin
+reaches (see "Wiring check" in robu.tex). The two black wires (ENA, IN4) are told apart
+by the pin tests only.
 """
 import os
 
@@ -106,9 +108,9 @@ MOTOR = [  # (pi pin, BCM, colour, L298N input, lane y, label column)
     (12, 18, "cLeft",  "ENA", 10.30, 0),
     (32, 12, "cRight", "IN4", 10.13, 1),
     (33, 13, "cRight", "ENB",  9.96, 2),
-    (36, 16, "cLeft",  "IN2",  9.79, 0),
+    (36, 16, "cLeft",  "IN1",  9.45, 2),
     (37, 26, "cRight", "IN3",  9.62, 1),
-    (35, 19, "cLeft",  "IN1",  9.45, 2),
+    (35, 19, "cLeft",  "IN2",  9.79, 0),
 ]
 TAG_COLS = [16.85, 18.2, 19.55]
 
@@ -223,7 +225,7 @@ emit(r"""  \draw[draw=red!55!black, fill=red!10, line width=0.8pt, rounded corne
   \node[pl, anchor=east] at (35.5,21) {OUT3}; \node[pl, anchor=east] at (35.5,27) {OUT4};
   \node[name, text=white] at (21.5,24.5) {L298N};
   \node[sub, text=white] at (21.5,19.5) {motor driver};
-  \node[sub, text=red!50!black] at (21.5,6.8) {input/channel pins assumed};
+  \node[sub, text=red!50!black] at (21.5,6.8) {inputs read from photos};
 \end{scope}""")
 for i, name in enumerate(L_LOGIC):
     x, y = lpin(name)
@@ -262,20 +264,19 @@ emit(r"""% tilt servo (9 g, blue)
 \draw[fill=white, draw=black!40, rounded corners=1.5pt] (2.0,13.32) rectangle (2.7,13.48);
 \fill[white, draw=black!40] (2.35,13.4) circle (0.13);
 \node[sub, anchor=south] at (1.9,13.98) {\textbf{Tilt servo} (9\,g)\ \textperiodcentered\ ch 15};
-% pan servo (standard, black)
-\draw[draw=black, fill=black!65, line width=0.5pt] (3.79,12.95) rectangle (8.11,13.65);
-\draw[draw=black, fill=black!82, line width=0.6pt, rounded corners=1pt] (4.32,12.5) rectangle (7.58,14.1);
-\fill[white] (4.02,13.3) circle (0.07); \fill[white] (7.88,13.3) circle (0.07);
-\draw[fill=white, draw=black!40, rounded corners=2pt] (4.6,13.2) rectangle (5.8,13.4);
-\draw[fill=white, draw=black!40, rounded corners=2pt] (5.1,12.7) rectangle (5.3,13.9);
-\fill[white, draw=black!40] (5.2,13.3) circle (0.16);
-\node[sub, anchor=south] at (5.95,14.13) {\textbf{Pan servo}\ \textperiodcentered\ ch 14};""")
+% pan servo (9 g, blue, the same type)
+\draw[draw=blue!50!black, fill=cyan!45!blue!55, line width=0.5pt] (4.51,13.15) rectangle (7.39,13.65);
+\draw[draw=blue!50!black, fill=cyan!45!blue!70, line width=0.6pt, rounded corners=1pt] (4.915,12.85) rectangle (6.985,13.95);
+\fill[white] (4.67,13.4) circle (0.06); \fill[white] (7.23,13.4) circle (0.06);
+\draw[fill=white, draw=black!40, rounded corners=1.5pt] (6.05,13.32) rectangle (6.75,13.48);
+\fill[white, draw=black!40] (6.4,13.4) circle (0.13);
+\node[sub, anchor=south] at (5.95,13.98) {\textbf{Pan servo} (9\,g)\ \textperiodcentered\ ch 14};""")
 
 # ================================================================ power box
 emit(r"""\draw[draw=black!70, fill=yellow!25, line width=0.7pt, rounded corners=2pt] (18.7,11.0) rectangle (20.8,14.3);
 \foreach \cy in {11.5,12.3,13.1} \draw[black!25, line width=0.4pt] (18.85,\cy) -- (20.65,\cy);
 \node[name, rotate=90] at (19.55,12.65) {Battery pack};
-\node[sub, rotate=90] at (20.1,12.65) {2800\,mAh};
+\node[sub, rotate=90] at (20.1,12.65) {6 $\times$ AA NiMH, 7.2\,V, 2800\,mAh};
 \node[pl, text=cFive, anchor=east] at (20.78,13.9) {\textbf{+}};
 \node[pl, anchor=east] at (20.78,11.4) {\textbf{--}};
 \foreach \uy/\lab in {13.65/UBEC 1, 11.95/UBEC 2} {
@@ -363,7 +364,7 @@ def lead(pts):
         emit(rf"\draw[{col}, line width=0.6pt, rounded corners=2pt] {path(offset(pts, d))};")
 plug_top = pcy(25.1)
 lead([(chan_x(15), 12.85), (chan_x(15), plug_top)])
-lead([(7.0, 12.5), (7.0, 10.6), (chan_x(14), 10.6), (chan_x(14), plug_top)])
+lead([(6.8, 12.85), (6.8, 10.6), (chan_x(14), 10.6), (chan_x(14), plug_top)])
 for ch in (15, 14):
     x = chan_x(ch)
     emit(rf"\draw[fill=black!88, draw=black, rounded corners=0.5pt] ({f(x-0.13)},{f(pcy(17.6))}) rectangle ({f(x+0.13)},{f(plug_top)});")
@@ -402,7 +403,7 @@ resistor(12.47, node_y, False)
 dot(SON_PINS["Echo"], node_y, "cSonar")
 emit(rf"\node[pl, anchor=west] at ({f(SON_PINS['Echo']+0.1)},11.2) {{R1}};")
 emit(rf"\node[pl, anchor=south] at (12.47,{f(node_y+0.08)}) {{R2}};")
-emit(rf"\node[pl, anchor=west, align=left, text=black!70] at (13.2,{f(node_y+0.02)}) {{echo voltage divider\\(resistors seen in the\\cable; values unknown)}};")
+emit(rf"\node[pl, anchor=west, align=left, text=black!70] at (13.2,{f(node_y+0.02)}) {{echo voltage divider\\(one resistor visible,\\probably 4.7\,k$\Omega$)}};")
 wire([(SON_PINS["VCC"], SON_PIN_Y), (SON_PINS["VCC"], 11.55), (SON_PINS["VCC"] - 0.2, 11.55)], "cFive")
 flag(SON_PINS["VCC"] - 0.2, 11.55, "+5V Pi", "cFive", "east")
 wire([(SON_PINS["Gnd"], SON_PIN_Y), (SON_PINS["Gnd"], 11.62)], "cGnd"); gnd(SON_PINS["Gnd"], 11.62)
