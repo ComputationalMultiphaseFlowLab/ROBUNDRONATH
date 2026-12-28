@@ -680,6 +680,88 @@ the repo, in \texttt{\textasciitilde/ROBU\_runs/sims} on the Mac:
 One run is
 \texttt{./seek\_sim.exe <scenario.txt> <seed> <out.json> [seconds] [detector scale]}.
 
+\subsection{Following a carried Mickey: to do}
+\label{sec:follow-todo}
+
+This is a plan. None of the changes in Table~\ref{tab:follow-todo} is made
+yet.
+
+\paragraph{How it works now.} Once ROBU has found Mickey, it keeps following
+it. When a person picks Mickey up, the head follows that person, and ROBU
+turns and drives after them. If the floor map shows a wall at one side while
+the sonar reads clear ahead, ROBU stops and glances at that side with the
+sonar. It then either takes the wall off the map or goes round it (a
+detour).
+
+\paragraph{What the last floor test showed.} In the recording of
+28~December 2026 (\texttt{20261228\_091822}, 2\,min 50\,s) ROBU lost the
+person completely only once. Most of the other time lost went on breaking
+off while Mickey or the person could still be seen or followed:
+
+\begin{itemize}
+  \item \emph{Lost at a pick-up, about 27\,s.} Mickey left through the top
+    right of the picture. ROBU lowered its head and looked at desk legs.
+  \item \emph{Three detours, about 35\,s.} Just before two of them, the
+    person and Mickey were in plain view.
+  \item \emph{Thirteen glances, about 15\,s.} Twelve found nothing. Each
+    stop cost 1--2\,s, and glances ended 9 of the 24 drives forward.
+  \item \emph{Standing still.} While following, ROBU stood half the time. It
+    averaged 32\,cm/s when driving.
+\end{itemize}
+
+One cause of the false walls is that the sonar sits on the head. When ROBU
+looks up at a person, the sonar measures the person, or furniture above the
+floor, and the map takes that for a wall. This was the case for 463 of the
+2106 readings put on the map (22\,\%). Four of the walls behind the glances
+could be traced in a replay, and three of them were put there with the head
+tilted up.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{p{0.6cm}p{5.4cm}p{4.9cm}p{4.6cm}}
+\toprule
+& What & Tested how & Done when \\
+\midrule
+F0 & The simulator: a sonar on a tilted head hears the person and furniture
+  above the floor & Compared with the recording & It makes false walls about
+  as often as the recording \\
+F1 & No walls on the floor map from readings with the head tilted up. While
+  driving with the head up, a short level look every so often, so that low
+  things ahead are still seen & Replay of the recording; simulator & Fewer
+  glances and detours; no more bumps \\
+F2 & No detour while the person or Mickey is in plain view: wait, or edge
+  toward them & Simulator with a carried Mickey & Fewer detours; tracked for
+  more of the time; no more bumps \\
+F3 & After a pick-up, look first where Mickey left the picture: the head
+  stays up and turns to that side, and looks lower only after that &
+  Simulator with quick pick-ups; floor test & Found again within a few
+  seconds \\
+F4 & Cheaper glances: only for walls put on the map recently, and not again
+  straight after a clear one & Simulator & Less time standing still; no more
+  bumps \\
+F5 & Smoother driving: steer toward the person while moving, instead of
+  stop, turn, go & Simulator, then a floor test of its own & ROBU stands
+  still for much less than half the time \\
+\bottomrule
+\end{tabular}
+\caption{The plan for following a carried Mickey, in order.}
+\label{tab:follow-todo}
+\end{table}
+
+F0 to F3 come first, together, followed by a floor test. F5 is the largest
+change and comes last, on its own. An earlier version, in which ROBU turned
+and drove while the head followed Mickey, never settled on it.
+
+\paragraph{Also open.}
+\begin{itemize}
+  \item False walls also stop ROBU while it is still searching. In one test
+    it turned away from a far-off Mickey because of one. If the glance keeps
+    working on the floor, use it there too.
+  \item Test with a charged battery. The Pi reported low voltage for about
+    80\,\% of this test, and the camera twice seemed not to turn when told
+    to.
+\end{itemize}
+
 \clearpage
 \section{S-SLAM: knowing where ROBU is}
 \label{sec:sslam}
