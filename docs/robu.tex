@@ -10,9 +10,12 @@
 \usepackage{tikz}
 \usetikzlibrary{calc,backgrounds,arrows.meta,positioning}
 \usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
 \usepackage{graphicx}
 \definecolor{robublue}{HTML}{1F78D1}
 \definecolor{mickeyorange}{HTML}{E8890C}
+\usepackage{tfrupee}
 \usepackage[hidelinks]{hyperref}
 
 \title{ROBU (ROBUNDRANATH)\\[4pt]\large Robot hardware and software documentation}
@@ -23,6 +26,99 @@
 \maketitle
 
 \section{Hardware}
+
+\subsection{Hardware components}
+\label{sec:components}
+
+Table~\ref{tab:components} lists every part seen in the photographs in
+\texttt{docs/figures} (28 December 2026) and in the earlier set kept in the
+git history, which shows the battery fitted. Specifications are the makers'
+usual figures for each type of part, not measurements on ROBU.
+
+Prices are for the quantity ROBU uses, in Indian rupees, from listings found
+by a web search on 28 December 2026. Some of those pages were months old, so
+check the price and stock before ordering. A price marked \emph{est.} is a
+rough estimate with no listing behind it.
+
+\begin{landscape}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\setlength{\LTcapwidth}{\linewidth}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.9cm}c>{\raggedright\arraybackslash}p{7.7cm}>{\raggedright\arraybackslash}p{4.3cm}>{\raggedright\arraybackslash}p{6.7cm}@{}}
+  \caption{ROBU's hardware components, with prices and replacements in India.}
+  \label{tab:components}\\
+  \toprule
+  Component & Qty & Specification & Price (\rupee) & Possible replacement in India \\
+  \midrule
+  \endfirsthead
+  \multicolumn{5}{@{}l}{\emph{Table~\ref{tab:components}, continued}}\\
+  \toprule
+  Component & Qty & Specification & Price (\rupee) & Possible replacement in India \\
+  \midrule
+  \endhead
+  \bottomrule
+  \endlastfoot
+  \multicolumn{5}{@{}l}{\textbf{Computer and camera}}\\[2pt]
+  Raspberry Pi 3 Model B V1.2, with heat sink & 1 &
+    BCM2837, 4 $\times$ Cortex-A53 at 1.2\,GHz, 1\,GB RAM, 2.4\,GHz Wi-Fi, 40-pin header, CSI camera port; 5\,V, 2.5\,A supply advised &
+    3,924 (\href{https://aryabot.in/raspberry-pi-model-3-b-former-version-of-raspberry-pi-3b-sc0022/}{Aryabot}) &
+    Pi 3 Model B+, same size and header: 4,749 (\href{https://robu.in/product/raspberry-pi-3-model-b-bcm2837b0-soc-iot-poe-enabled/}{Robu.in}). A Pi 4 (2\,GB, 7,939, \href{https://robu.in/product/raspberry-pi-4-model-b-with-2-gb-ram/}{Robu.in}, out of stock) is faster but draws more current \\[3pt]
+  microSD card & 1 & Not visible in the photographs; 16\,GB or more, class 10 & 500 est. & Any branded 32\,GB A1 card \\[3pt]
+  Pi camera, 5\,MP, with long ribbon cable & 1 &
+    Module marked \texttt{P5V04A SUNNY}, the type with an OV5647 sensor; 2592 $\times$ 1944 stills, 1080p30 video, fixed focus, 15-way CSI ribbon &
+    319 (\href{https://robu.in/product-tag/raspberry-pi-camera/}{Robu.in}) &
+    Any OV5647 board, up to 989 (\href{https://robodo.in/products/raspberry-pi-camera-module-5mp-1080p-ov5647-sensor-hd}{Robodo}). Camera Module 3 (3,299, \href{https://robu.in/product/raspberry-pi-camera-module-3/}{Robu.in}) needs a newer OS and camera code \\[4pt]
+  \multicolumn{5}{@{}l}{\textbf{Head and distance sensor}}\\[2pt]
+  TowerPro 9\,g micro servo (SG90 type) & 2 &
+    4.8--6\,V, about 1.8\,kg\,cm at 4.8\,V, 180$^\circ$, 50\,Hz pulses, plastic gears &
+    198 (99 each, \href{https://www.indianhobbycenter.com/products/sg90-micro-servo-motor}{Indian Hobby Center}) &
+    MG90S, same size with metal gears: 229 each (\href{https://robocraze.com/products/mg90s-servo-motor}{Robocraze}) \\[3pt]
+  Pan/tilt bracket & 1 & Two-axis black plastic mount for SG90 or MG90S servos &
+    69 (\href{https://robu.in/product/2-axis-pan-tilt-camera-mount-camerasensors-servo-sg90s-mg90s/}{Robu.in}) &
+    The same bracket: 80 (\href{https://www.flyrobo.in/2-axis-servo-pan-tilt-assembly-for-sg90-mg90}{FlyRobo}) \\[3pt]
+  PCA9685 servo board (Adafruit design) & 1 &
+    16 channels, 12-bit PWM, I\textsuperscript{2}C address \texttt{0x40}, 3--5\,V logic, separate servo supply of up to 6\,V &
+    249 (\href{https://robu.in/product/16-channel-12-bit-pwmservo-driver-i2c-interface-pca9685-arduino-raspberry-pi/}{Robu.in}) &
+    The same board: 249 (\href{https://makerbazar.in/products/pca9685-16-channel-servo-motor-driver}{MakerBazar}) \\[3pt]
+  HC-SR04 ultrasonic sensor & 1 &
+    5\,V, 15\,mA, 40\,kHz, 2--400\,cm, about 15$^\circ$ beam; echo output is 5\,V &
+    70 (\href{https://robu.in/product/hc-sr04-ultrasonic-range-finder/}{Robu.in}) &
+    The same sensor: 69 (\href{https://robocraze.com/products/hc-sr-04-ultrasonic-sensor}{Robocraze}). A version that runs on 3.3\,V would not need the echo resistors \\[4pt]
+  \multicolumn{5}{@{}l}{\textbf{Drive}}\\[2pt]
+  L298N motor driver module (red board) & 1 &
+    Two H-bridges, 5--35\,V, 2\,A a channel at most, on-board 5\,V regulator; loses about 2\,V between battery and motor &
+    150 (\href{https://robu.in/product-category/motors/motor-drivers/}{Robu.in}) &
+    TB6612FNG, 142 (\href{https://robu.in/product/motor-driver-tb6612fng-module-performance-ultra-small-volume-3-pi-matching-performance-ultra-l298n/}{Robu.in}): loses far less voltage, but gives 1.2\,A a channel (3.2\,A peak), so measure the motors' stall current first \\[3pt]
+  Yellow ``BO'' (TT) gear motor, dual shaft, with 65\,mm wheel & 2 &
+    3--6\,V, geared, about 0.8\,kg\,cm; wheel 204\,mm round (40 edges of 5.1\,mm). The motors' speed grade is not marked &
+    379 for two motors and wheels, 100\,rpm (\href{https://electrifier.in/product/electrifier-100rpm-dual-shaft-bo-motor-with-65mm-wheel-2wd-set-of-2-drives-2wd-chassis-with-caster-support-0-8-kg-cm-torque-3v-start-encoder-ready-rear-shaft-low-current-battery-drive/}{Electrifier}) &
+    The 300\,rpm set: 389 (same shop). Replace both motors together, so that the wheels match \\[3pt]
+  Slot speed sensor with 20-slot disc & 2 &
+    LM393 comparator, 3.3--5\,V, pins VCC, GND, D0, A0; 40 edges a wheel turn &
+    299 for two (\href{https://www.amazon.in/arduino-speed-sensor/s?k=arduino+speed+sensor}{Amazon.in}) &
+    HC-020K sensor with disc \\[3pt]
+  Chassis plate, caster, motor brackets, brass standoffs & 1 set &
+    Clear acrylic plate, swivel caster with a white plastic wheel (at the front), aluminium motor brackets &
+    310 est. &
+    Complete 2WD kit with motors, wheels, discs and battery box: 315 (\href{https://robocraze.com/products/2wd-two-wheel-drive-diy-kit-a-smart-robot-car-with-chassis}{Robocraze}) \\[4pt]
+  \multicolumn{5}{@{}l}{\textbf{Power and wiring}}\\[2pt]
+  AA NiMH cells, Envie Infinite Plus & 6 &
+    1.2\,V, 2800\,mAh each; six in series give 7.2\,V &
+    1,700 for two packs of four (\href{https://www.indiamart.com/proddetail/envie-rechargeable-ni-mh-battery-aa-2800mah-pack-of-4-25459368297.html}{IndiaMART}) &
+    2S lithium-ion (7.4\,V) pack with a protection board and its own charger: holds its voltage better under load \\[3pt]
+  AA holder with snap terminals, and snap lead & 1 & Holder with 9\,V-battery-style snaps; thin wires & 60 est. &
+    Holder with soldered leads, a switch and an XT60 or JST plug \\[3pt]
+  HobbyWing UBEC 3A (2--6S) & 2 &
+    Input 5.5--26\,V, output 5\,V or 6\,V by jumper, 3\,A continuous; the board is marked ``MAX 6A'' &
+    1,918 (959 each, \href{https://xyzhobby.com/product/hobbywing-5v-3a-amp-switch-mode-dc-ubec/}{XYZHobby}) &
+    The same part: 270 each (\href{https://www.indiamart.com/proddetail/hobbywing-5v-6v-3a-switch-mode-ubec-max-5a-lowest-rf-2853603641155.html}{IndiaMART}) to 999 (\href{https://www.roboverse.in/product-page/hobbywing-ubec-5v-6v-3a-2-6s-lipo-input}{Roboverse}) \\[3pt]
+  Jumper wires, ferrite rings, echo resistors, tape & 1 set &
+    Two green ferrite rings on the UBEC output leads; at least one resistor in the ultrasonic cable &
+    300 est. & Any electronics shop \\
+  \midrule
+  \textbf{Total} & & Without charger, tools or delivery & \textbf{about 10,450} & \\
+\end{longtable}
+\end{landscape}
 
 \subsection{Raspberry Pi 3 Model B: top view and pin use}
 
@@ -99,22 +195,25 @@ wheel forward, so ROBU spins left), and right BCM12 and BCM19.
 \paragraph{Pan/tilt servos.} The ultrasonic sensor and the Pi camera sit on
 a pan/tilt head with two servos. They are driven by an Adafruit PCA9685
 16-channel servo board on the Pi's I\textsuperscript{2}C bus (pins 3 and 5,
-address \texttt{0x40}), through \texttt{servo.py}.
+address \texttt{0x40}). The code writes to the board directly, and uses
+\texttt{servo.py} only if that fails.
 
 \begin{center}
 \begin{tabular}{@{}lll@{}}
   \toprule
   Channel & Servo & Direction \\
   \midrule
-  14 & Pan (larger black servo) & larger angle turns the head to ROBU's left \\
+  14 & Pan (9\,g micro servo, in the black base) & larger angle turns the head to ROBU's left \\
   15 & Tilt (TowerPro 9\,g micro servo) & larger angle tilts the head down \\
   \bottomrule
 \end{tabular}
 \end{center}
 
-\paragraph{Power.} The photographs show the Pi's micro-USB port empty: the Pi
-appears to be powered through the header's 5\,V pins from a HobbyWing UBEC
-5\,V regulator, with a second UBEC feeding the servo board.
+\paragraph{Power.} One pack of six AA NiMH cells (7.2\,V) feeds everything through a
+9\,V-style snap lead: the L298N directly, and two HobbyWing UBEC 5\,V
+regulators. The Pi's micro-USB port is empty. The UBEC on ROBU's right feeds
+the Pi through header pins 4 (5\,V) and 6 (GND); the one on the left appears
+to feed the servo board's green terminal. Both have their jumper at 5\,V.
 
 \subsection{Wiring diagram}
 
@@ -122,9 +221,8 @@ Figure~\ref{fig:circuit} draws every part from above with the wires between
 them. Coloured signal wires were confirmed on the robot. Power and ground are
 drawn as net labels: two labels with the same name are joined, and every
 ground symbol is the common ground. The power wiring was inferred
-from the photographs and not traced. Which L298N input and channel each Pi pin
-reaches was not traced either; the figure assumes channel A drives the left
-motor.
+from the photographs and not traced with a meter. The L298N inputs were read
+from the photographs by wire colour (Section~\ref{sec:wiring-check}).
 
 \begin{landscape}
 \begin{figure}[p]
@@ -138,6 +236,77 @@ motor.
 \end{figure}
 \end{landscape}
 
+\subsection{Wiring check against the photographs}
+\label{sec:wiring-check}
+
+The wiring above was compared with close-ups of the photographs, wire by wire.
+No powered test or meter was used. Figure~\ref{fig:wiring-photos} shows the two
+connectors that matter most.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[height=6.2cm]{figures/l298n_inputs.jpg}\hfill
+  \raisebox{1.1cm}{\includegraphics[width=0.62\linewidth]{figures/pi_header.jpg}}
+  \caption{Left: the L298N from below. Its inputs, from the power terminal
+    outwards, are ENA black, IN1 blue, IN2 yellow, IN3 purple, IN4 black and
+    ENB green. OUT1 and OUT2 go to the left motor, OUT3 and OUT4 to the right.
+    Right: the Pi's header seen from behind ROBU, pin 1 at the left end.}
+  \label{fig:wiring-photos}
+\end{figure}
+
+\begin{center}
+\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{7.6cm}>{\raggedright\arraybackslash}p{4.1cm}@{}}
+  \toprule
+  Connection & What the photographs show & Result \\
+  \midrule
+  Servo board logic & Red pin 1 to VCC (3.3\,V), yellow pin 3 to SDA, blue pin 5 to SCL, black pin 9 to GND; OE and V+ pins empty & Correct \\
+  Servos & Two plugs on channels 14 and 15, orange to PWM, brown to GND & Correct \\
+  Servo supply & Red to V+, green to GND on the green terminal & Correct \\
+  Left motor, forward & Yellow: pin 35 (BCM19) to \textbf{IN2} & Diagram had IN1; corrected \\
+  Left motor, backward & Blue: pin 36 (BCM16) to \textbf{IN1} & Diagram had IN2; corrected \\
+  Left motor, speed & Black: pin 12 (BCM18) to ENA & Agrees; one of two black wires \\
+  Right motor, forward & Purple: pin 37 (BCM26) to IN3 & Correct \\
+  Right motor, backward & Black: pin 32 (BCM12) to IN4 & Agrees; one of two black wires \\
+  Right motor, speed & Green: pin 33 (BCM13) to ENB & Correct \\
+  Motor outputs & OUT1/OUT2 to the left motor, OUT3/OUT4 to the right & Correct; no longer assumed \\
+  Speed sensors & Green wires on pins 29 and 31; both supplies from pin 17 (3.3\,V), so their outputs are safe for the Pi & Correct \\
+  Ultrasonic sensor & Purple pin 2 (5\,V), white pin 18 (echo); a blue and a black wire on pins 14 and 16 & Correct, except that blue and black could not be told apart \\
+  Echo resistors & One resistor visible, bands probably yellow, violet, red, gold (4.7\,k$\Omega$) & Divider not confirmed \\
+  Pi supply & Red pin 4, black pin 6, from the right UBEC & Correct \\
+  Battery to L298N & Red to +12V, black to GND; the 5\,V terminal is unused and the regulator jumper is fitted & Correct below 12\,V \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The IN1/IN2 swap was only a drawing error. The code sets the Pi's pins, and
+their effect on the wheels was tested on the robot, so nothing needs rewiring.
+
+\paragraph{To fix or measure.} In order of importance. Take the battery out first:
+
+\begin{enumerate}
+  \item \textbf{Bare wire at OUT4.} Copper strands of the right motor's black
+    wire stick out of the L298N terminal, close to the red wire at OUT3. If
+    they touch, the driver's output is shorted. Trim the wire, fit a ferrule or
+    tin it, and screw it in again. The solder joints on the left motor's tabs
+    are bare too; cover them with heat-shrink.
+  \item \textbf{Check the echo resistors} with an ohmmeter. The sensor
+    sends 5\,V, and pin 18 must not get more than 3.3\,V, so there must be one
+    resistor in series and one to ground. For example, 1\,k$\Omega$ in series
+    and 2\,k$\Omega$ to ground give 3.3\,V; two equal resistors give 2.5\,V.
+  \item \textbf{Improve the battery supply.} The six cells give 7.2\,V, but near
+    empty and under load they can fall towards the UBEC's lowest input, 5.5\,V. That
+    could explain the low-voltage warnings when the motors run. The thin snap
+    lead, which carries the current of the motors, servos and Pi together,
+    makes it worse: use thicker wire and a proper plug.
+  \item \textbf{Trace the grounds.} Battery, L298N, both UBECs, servo board and
+    Pi must share one ground. A thin blue wire leaves the L298N's GND terminal
+    beside the battery's black wire, and its other end is hidden.
+  \item \textbf{Add a fuse and a switch} in the battery's red wire. Neither is
+    visible. The Pi's own input fuse is bypassed by feeding it through the
+    header.
+\end{enumerate}
+
 \subsection{Problems found during testing}
 
 \begin{itemize}
@@ -147,13 +316,81 @@ motor.
   \item \textbf{The left wheel speed sensor counts unreliably.} It counted
     only some of the time while the left wheel was turning; its encoder disc
     may not pass cleanly through the sensor slot.
-  \item \textbf{The code has the speed sensors the wrong way round.} It names
-    BCM6 \texttt{lsp} (left speed port) and BCM5 \texttt{rsp}, but BCM6 is
-    the right wheel's sensor and BCM5 the left's.
+  \item \textbf{The code had the speed sensors the wrong way round (fixed).}
+    \texttt{motor.h} now has BCM5 as the left wheel's sensor and BCM6 as the
+    right's, as wired.
   \item \textbf{The supply dips when the motors run.} The Pi logged
     under-voltage while the motors ran in the tests, though it was normal at
     rest. Afterwards \texttt{vcgencmd get\_throttled} read \texttt{0x50000}.
 \end{itemize}
+
+\subsection{Possible upgrades}
+\label{sec:upgrades}
+
+Table~\ref{tab:upgrades} puts the upgrades in the order suggested, by how much
+each should help with ROBU's known problems for its price. None has been tried
+on ROBU. Prices were found in the same way as in Table~\ref{tab:components}.
+
+\begin{landscape}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\setlength{\LTcapwidth}{\linewidth}
+\begin{longtable}{@{}c>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}p{7.0cm}>{\raggedright\arraybackslash}p{7.2cm}>{\raggedright\arraybackslash}p{4.3cm}@{}}
+  \caption{Possible upgrades, most useful first.}
+  \label{tab:upgrades}\\
+  \toprule
+  & Upgrade & What it would improve & What it needs & Price (\rupee) \\
+  \midrule
+  \endfirsthead
+  \toprule
+  & Upgrade & What it would improve & What it needs & Price (\rupee) \\
+  \midrule
+  \endhead
+  \bottomrule
+  \endlastfoot
+  1 & 2S lithium-ion pack with protection, proper plug, fuse and switch &
+    The supply dips when the motors run. The pack holds its voltage better than AA cells, and the thicker leads lose less &
+    A pack rated for the measured current, with a built-in protection board; an 8.4\,V lithium charger, never the NiMH one; a new mount &
+    1,199 for 2,500\,mAh (\href{https://robu.in/product/samsung-inr18650-25r-li-ion-7-4v-2500mah-8c-2s1p-li-ion-battery-pack/}{Robu.in}); charger about 600 est.; plug, fuse, switch 150 est. \\[3pt]
+  2 & Gyroscope (MPU-6050) &
+    The heading error of Section~\ref{sec:sslam}: a gyroscope sees turns that slipping wheels miss. It drifts slowly, so the encoders and the camera turn check stay useful &
+    3.3\,V, GND and the I\textsuperscript{2}C wires, shared with the servo board (address \texttt{0x68}, no clash); reading and calibration code in \texttt{RCBot3} &
+    141 (\href{https://robu.in/product/mpu-6050-gyro-sensor-2-accelerometer/}{Robu.in}) \\[3pt]
+  3 & New pair of BO motors &
+    The left motor that is weak or stiff, if cleaning and rewiring do not cure it &
+    Both changed together; the wheel balance and the straight lock calibrated again &
+    379 with wheels (\href{https://electrifier.in/product/electrifier-100rpm-dual-shaft-bo-motor-with-65mm-wheel-2wd-set-of-2-drives-2wd-chassis-with-caster-support-0-8-kg-cm-torque-3v-start-encoder-ready-rear-shaft-low-current-battery-drive/}{Electrifier}) \\[3pt]
+  4 & Battery monitor (INA219) &
+    Shows the battery's voltage and current in the remote, so ROBU can warn before it runs low &
+    \textbf{Its usual address, \texttt{0x40}, is the servo board's}: bridge its A0 pads for \texttt{0x41}. The common board measures up to 3.2\,A &
+    125 (\href{https://makerbazar.in/products/cjmcu-219-ina219-i2c-interface-no-drift-bi-directional-current-power-supply-monitoring-module}{MakerBazar}) \\[3pt]
+  5 & TB6612FNG motor driver &
+    More of the battery's voltage reaches the motors, and less is lost as heat &
+    The same six signals, plus its standby pin held high; the motors' stall current must be under 3.2\,A for short times and 1.2\,A for long; all PWM powers tuned again &
+    142 (\href{https://robu.in/product/motor-driver-tb6612fng-module-performance-ultra-small-volume-3-pi-matching-performance-ultra-l298n/}{Robu.in}) \\[3pt]
+  6 & Laser distance sensor (VL53L0X) at the front of the chassis &
+    Low obstacles, soft things and slanted walls that the sonar misses, and a view ahead while the head looks aside. Range up to about 2\,m indoors &
+    I\textsuperscript{2}C, address \texttt{0x29}, no clash; a place in the avoidance code &
+    119 (\href{https://robu.in/product/vl53l0x-tof-based-lidar-laser-distance-sensor/}{Robu.in}) \\[3pt]
+  7 & Gear motors with quadrature encoders &
+    Many more counts a turn, and the direction as well, which one slot sensor cannot tell &
+    Two more GPIO pins (BCM17, 22 and 27 are free), mounts, wheels that fit the shaft, new encoder code &
+    1,299 each (\href{https://robu.in/product-category/dc-motors/motors/dc-motor/dc-motor-with-encoder/}{Robu.in}) \\[3pt]
+  8 & Raspberry Pi 3 Model B+ &
+    5\,GHz Wi-Fi for the video link; same size, header and camera cable. The detection runs on the Mac, so a faster Pi alone changes little &
+    A check that ROBU's present system and wiringPi run on it; a good 5\,V supply first &
+    4,749 (\href{https://robu.in/product/raspberry-pi-3-model-b-bcm2837b0-soc-iot-poe-enabled/}{Robu.in}) \\[3pt]
+  9 & Small turning lidar (YDLIDAR X2) &
+    A real map of the room and a position in it, all round, up to 8\,m &
+    A free USB port, a clear view above the chassis, more battery power, and mapping software. It cannot recognise Mickey, so the camera stays &
+    7,189 (\href{https://robu.in/product/ydlidar-x2l-range-finder/}{Robu.in}) \\
+\end{longtable}
+\end{landscape}
+
+Upgrades 1 to 4 cost about 2,600 rupees together and address the supply dips,
+the heading error and the weak motor. The repairs in
+Section~\ref{sec:wiring-check} should come before any of them. Change one thing
+at a time and repeat the same test drive, so that its effect can be seen.
 
 % ---------------------------------------------------------------------------
 \section{Find Mickey: how ROBU searches for the doll}
