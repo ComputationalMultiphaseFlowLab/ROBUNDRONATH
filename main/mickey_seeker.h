@@ -12,6 +12,7 @@
 //   LOOK      stopped, the head scans SEEK_SCAN_N pans at the floor's tilt (the camera's view is
 //             50 x 38 degrees: one tilt sees a doll on the floor from 25 cm to 4 m, four pans ~190
 //             degrees), each held SEEK_DWELL_MS once the head is there: ~4 s
+//             (Mickey picked up lately: higher, every second LOOK two rows, ~7 s; see PICKED UP)
 //   SPIN      not found: the head ahead, then ROBU turns SEEK_SPIN_DEG (looking all the while, the
 //             view sweeping), then LOOK again: all the way round in ~10 s
 //   ROAM      still not found: explore. ROBU keeps a map of the floor (explore_map.h, from the encoders):
@@ -162,6 +163,18 @@ static const int      SEEK_SCAN_TILT    = 96;    // the camera's axis 5.5 degree
                                                  // a floor doll's middle is 1-20 degrees up (4 m - 25 cm)
 static const unsigned SEEK_DWELL_MS     = 700;   // each position looked at this long once the head is there
                                                  // (the video's delay, detection, three sightings)
+// PICKED UP (ride 20261228_203652: 11 of 20 losses that led to a LOOK began with Mickey up or carried, and every LOOK saw
+// the floor only): lost while off the floor (his middle over SEEK_UP_CM, or a person carrying him followed), the LOOKs of
+// the next SEEK_UP_MS look higher: one row at SEEK_UP_MID_TILT, or first a row at SEEK_UP_TILT (22-60 degrees up: hands
+// from 0.5 to 1.8 m away; SEEK_SCAN_TILT shows them from ~1.7 m on) from the side he left on, then the floor's row back
+static int            SEEK_UP_LOOK      = 2;     // 0: as before; 1: every LOOK one row, at SEEK_UP_MID_TILT; 2: and every second LOOK both
+                                                 // rows (seek_sim: both rows every LOOK, or in the first, tracked him less)
+static int            SEEK_UP_MID_TILT  = 84;    // one row, no slower: 2 degrees down to 36 up, the floor from ~1.5 m, hands from ~1 m
+static const double   SEEK_UP_CM        = 40;
+static const int      SEEK_UP_N         = 2;     // (this many sightings running, up or down again: one box is noisy)
+static const unsigned SEEK_UP_MS        = 60000;
+static const int      SEEK_UP_TILT      = 60;
+static const unsigned SEEK_UP_ROW_MS    = 150;   // the head's move between the rows, on top of the dwell
 static const unsigned SEEK_LOOK_MAX_MS  = 6000;  // a LOOK at most this long (the head not getting there)
 static const int      SEEK_ROAM_POWER   = 450;   // roaming: obstacle avoidance's top power (it uses 490)
 static const unsigned SEEK_ROAM_LOOK_MS = 15000;   // an exploring leg: this long, then a LOOK (~4 s) ...
@@ -440,6 +453,7 @@ public:
                             rejects_[i].x = rejects_[i].y = 1e9;
             }
         }
+        note_up(v, new_sighting);
         if (v.seen) {
             last_seen_ = v.at;
             seen_mm_ = odo_mm_;
@@ -494,6 +508,8 @@ public:
         last_fill_ = 0;
         filt_ok_ = false;
         spin_check_ = false;
+        up_at_ = 0;
+        up_n_ = down_n_ = 0;
         begin_look(now);
     }
     void stop(const char* why) {
@@ -633,13 +649,14 @@ public:
             if ((wheels && head_ok) || in_state >= 2500) rested(now);
             break;
         }
-        case LOOK:   // the head scanning, ROBU still
+        case LOOK: {   // the head scanning, ROBU still
             dir = 0;
             if (confirmed(now)) { decide(now); break; }
             if (hint(now)) break;
+            bool up = scan_up_[scan_i_], row = scan_i_ > 0 && up != scan_up_[scan_i_ - 1];   // the raised row; the row just changed
             pan = SEEK_SCAN_PAN[scan_order_[scan_i_]];
-            tilt = SEEK_SCAN_TILT;
-            if (fresh && cm > 0 && fabs(head - pan) <= 3) {   // the room each side, for turning round,
+            tilt = up ? SEEK_UP_TILT : floor_tilt_;
+            if (!up && !(row && now - scan_at_ < SEEK_UP_ROW_MS + 100) && fresh && cm > 0 && fabs(head - pan) <= 3) {   // the room each side, for turning round,
                 double& side = pan > 90 ? room_left_ : room_right_;
                 side = std::min(side, cm);
                 look_room_max_ = std::max(look_room_max_, cm);
@@ -649,16 +666,20 @@ public:
                 room_at_[b] = now ? now : 1;
             }
             if (fabs(hp_ - pan) > 3) scan_at_ = now;   // its dwell counts once the head is there
-            else if (now - scan_at_ >= SEEK_DWELL_MS) {
-                mark_seen(heading_ + pan - 90, now);   // looked at that way: not there
-                map_.view(x_, y_, heading_ + pan - 90, SEEK_VIEW_HALF_DEG, view_range(pan_cm_, MAP_VIEW_CM), now);
+            else if (now - scan_at_ >= SEEK_DWELL_MS + (row ? SEEK_UP_ROW_MS : 0)) {
+                if (!up) {   // looked at that way: not there (the raised row does not show the floor)
+                    mark_seen(heading_ + pan - 90, now);
+                    map_.view(x_, y_, heading_ + pan - 90, SEEK_VIEW_HALF_DEG, view_range(pan_cm_, MAP_VIEW_CM), now);
+                }
                 pan_cm_ = -1;
                 if (++scan_i_ >= scan_n_) { after_look(now); break; }
                 scan_at_ = now;
                 pan = SEEK_SCAN_PAN[scan_order_[scan_i_]];
+                tilt = scan_up_[scan_i_] ? SEEK_UP_TILT : floor_tilt_;
             }
-            if (in_state >= SEEK_LOOK_MAX_MS) after_look(now);
+            if (in_state >= SEEK_LOOK_MAX_MS * (scan_up_[0] ? 2 : 1)) after_look(now);
             break;
+        }
         case SPIN:   // the head held still, looking ahead as the view sweeps round
             dir = spin_left_ ? 2 : 3;
             speed = AUTO_TURN_POWER;
@@ -862,7 +883,14 @@ private:
     int scan_n_ = SEEK_SCAN_N;            // this LOOK's pans
     double look_odo_mm_ = -1e9, look_heading_ = 0;   // the odometer and the heading at the last LOOK
     bool map_look_done_ = false;         // turned to floor not seen yet: this LOOK is for it
-    int scan_i_ = 0, scan_order_[SEEK_SCAN_N] = {0, 1, 2, 3}, av_goal_ = 0, block_n_ = 0;
+    int scan_i_ = 0, scan_order_[2 * SEEK_SCAN_N] = {0, 1, 2, 3}, av_goal_ = 0, block_n_ = 0;
+    bool scan_up_[2 * SEEK_SCAN_N] = {};   // this LOOK's pans of the raised row (PICKED UP)
+    unsigned up_at_ = 0;                  // last off the floor (0: not, or down again since) ...
+    double up_world_ = 0;                 // ... and which way
+    unsigned up_looked_ = 0;              // the up_at_ the last raised LOOK was for
+    int up_looks_ = 0;                    // ... and how many there were for it
+    int floor_tilt_ = SEEK_SCAN_TILT;     // this LOOK's lower (or only) row
+    int up_n_ = 0, down_n_ = 0;
     double room_left_ = 1e9, room_right_ = 1e9;   // LOOK's least sensor readings each side
     static const int SEEK_BINS = 360 / SEEK_BIN_DEG;
     unsigned seen_at_[SEEK_BINS] = {}, room_at_[SEEK_BINS] = {};   // each direction: looked at when (0 never),
@@ -1582,12 +1610,31 @@ private:
     }
     // the head scans the pans from one end across to the other: from the side the doll was last
     // seen going (lately and well aside), else from the end nearer where the head is
+    // PICKED UP: is the doll off the floor? From its direction and distance as measured, or a person carrying it followed
+    void note_up(const DollView& v, bool new_sighting) {
+        if (v.carrier && !v.seen) {
+            up_at_ = v.at ? v.at : 1;
+            up_world_ = heading_ + v.carrier_pan - 90;
+            down_n_ = 0;
+            return;
+        }
+        if (!new_sighting || !v.verified) return;
+        double e = 90 - v.meas_tilt + FollowTarget::CAMERA_PITCH_DEG;   // above level
+        bool up = v.dist > 0 ? FollowTarget::CAMERA_HEIGHT_CM + v.dist * tan(std::max(-80.0, std::min(80.0, e)) * M_PI / 180) > SEEK_UP_CM
+                             : e > 45;
+        up_n_ = up ? up_n_ + 1 : 0;
+        down_n_ = up ? 0 : down_n_ + 1;
+        if (up_n_ >= SEEK_UP_N) { up_at_ = v.at ? v.at : 1; up_world_ = heading_ + v.meas_pan - 90; }
+        else if (down_n_ >= SEEK_UP_N) up_at_ = 0;   // set down again
+    }
     void begin_look(unsigned now) {
         enter(LOOK, now, true);
         detour_pursuit_ = false;
         bool from_low = last_seen_ && now - last_seen_ < 6000 && fabs(last_b_) > 10
                             ? last_b_ < 0   // right of ahead: pan 20 first
                             : fabs(hp_ - SEEK_SCAN_PAN[0]) < fabs(hp_ - SEEK_SCAN_PAN[SEEK_SCAN_N - 1]);
+        bool raised = SEEK_UP_LOOK && up_at_ && now - up_at_ < SEEK_UP_MS;
+        if (raised) from_low = wrap180(up_world_ - heading_) >= 0;   // (the raised row first, from the side it left on: the floor's row back)
         for (int i = 0; i < SEEK_SCAN_N; i++) scan_order_[i] = from_low ? i : SEEK_SCAN_N - 1 - i;
         scan_i_ = 0;
         scan_at_ = now;
@@ -1603,9 +1650,23 @@ private:
                 if (g > best_g) { best_g = g; best = k; }
                 if (g >= SEEK_LOOK_NEW) scan_order_[n++] = k;
             }
-            if (!n && !drove) scan_order_[n++] = best;   // (from a leg not driven: one look at least)
+            if (!n && (!drove || raised)) scan_order_[n++] = best;   // (from a leg not driven: one look at least)
             scan_n_ = n;
         }
+        std::fill(scan_up_, scan_up_ + 2 * SEEK_SCAN_N, false);
+        bool two = false;
+        if (raised) {
+            up_looks_ = up_looked_ == up_at_ ? up_looks_ + 1 : 1;
+            up_looked_ = up_at_;
+            two = SEEK_UP_LOOK >= 2 && up_looks_ % 2 == 0;
+        }
+        floor_tilt_ = raised && !two ? SEEK_UP_MID_TILT : SEEK_SCAN_TILT;
+        if (two) {   // the floor's row last: the head is down again before ROBU moves
+            for (int i = scan_n_ - 1; i >= 0; i--) scan_order_[i + SEEK_SCAN_N] = scan_order_[i];
+            for (int i = 0; i < SEEK_SCAN_N; i++) { scan_order_[i] = from_low ? SEEK_SCAN_N - 1 - i : i; scan_up_[i] = true; }
+            scan_n_ += SEEK_SCAN_N;
+        }
+        if (raised) say("Mickey was picked up: looking higher too%s\n", two ? " (two rows)" : "");
         map_look_done_ = false;
         look_odo_mm_ = odo_mm_;
         look_heading_ = heading_;
@@ -1614,7 +1675,7 @@ private:
         pan_cm_ = -1;
         if (!scan_n_) { look_room_max_ = -1; after_look(now); return; }   // nothing new to see from here: on
         pan = SEEK_SCAN_PAN[scan_order_[0]];
-        tilt = SEEK_SCAN_TILT;
+        tilt = scan_up_[0] ? SEEK_UP_TILT : floor_tilt_;
     }
     void after_look(unsigned now) {
         crumbs_.push_back({now ? now : 1, x_, y_, std::max(0.0, look_room_max_)});

@@ -248,6 +248,14 @@ struct FollowTarget {
     static constexpr double CARRIER_HANDS_CM = 80, CARRIER_FEET_CM = 12, CARRIER_VIEW_DEG = 30;   // of the 38 deg view
     static constexpr double CARRIER_TILT_UP = 55;   // the highest look (degrees: tilt 90 level)
     static constexpr unsigned CARRIER_DWELL_MS = 450;
+    // HANDS FIRST (ride 20261228_203652 at 188, 827 and 912 s: Mickey lifted close by, seen up to 80 degrees above level;
+    // the person not seen yet, the head dropped to the floor and saw the sofa): picked up off the floor (over LIFTED_CM), the
+    // head stays up at the hands' height for HANDS_FIRST_MS, and on the side they went to while they are not seen
+    static constexpr double LIFTED_CM = 40, LIFTED_TILT_UP = 40, LIFTED_NEAR_CM = 70;   // (further off, legs and hands show together)
+    static constexpr unsigned HANDS_FIRST_MS = 1350;
+    bool hands_first = true;    // (false: as before; the simulator's comparison)
+    bool lifted_ = false;
+    double lifted_dist_ = 0;    // the doll's distance then
 
     void toggle(unsigned now) {
         on = !on;
@@ -484,19 +492,22 @@ struct FollowTarget {
                 return 90 - (std::atan((h_cm - CAMERA_HEIGHT_CM) / std::max(30.0, cd_.x)) * 180 / M_PI - CAMERA_PITCH_DEG);
             };
             double th = std::max(CARRIER_TILT_UP, tilt_for(CARRIER_HANDS_CM)), tf = tilt_for(CARRIER_FEET_CM);
+            double hands = std::max(LIFTED_TILT_UP, 90 - (std::atan((CARRIER_HANDS_CM - CAMERA_HEIGHT_CM) /
+                               std::max(30.0, std::min(cd_.x, lifted_dist_))) * 180 / M_PI - CAMERA_PITCH_DEG));
             double want_t = (th + tf) / 2;
             carrier_close_ = tf - th > CARRIER_VIEW_DEG;
             if (carrier_close_) {   // close: hands, middle, feet, middle
                 static const double at[4] = {0, 0.5, 1, 0.5};
                 want_t = th + (tf - th) * at[((now - carrier_t0_) / CARRIER_DWELL_MS) % 4];
             }
+            if (lifted_ && now - carrier_t0_ < HANDS_FIRST_MS) want_t = hands;
             unsigned gone = now - carrier_seen_;
             if (chase && gone > CHASE_UNSEEN_MS) {   // out of the picture: on the side they went to, then the other
                 static const double CHASE_LOOK_DEG[6] = {25, 55, 85, 40, -30, -60};
                 double s = carrier_side_ >= 0 ? 1 : -1;
                 int i = std::min(5u, (gone - CHASE_UNSEEN_MS) / CHASE_DWELL_MS);
                 aim = std::max(15.0, std::min(165.0, chase_from_ - bw(now) + s * CHASE_LOOK_DEG[i]));
-                want_t = 78;   // legs and hands from 1 m on
+                want_t = lifted_ ? std::min(78.0, hands) : 78;   // legs and hands from 1 m on
                 if (std::fabs(aim - pan) < DEADBAND_DEG && std::fabs(want_t - tilt) < DEADBAND_DEG) return false;
                 return move(aim, std::min(tilt_max, want_t), now, pan, tilt, tilt_max);
             }
@@ -844,6 +855,9 @@ private:
             double cx = by->x + by->width / 2.0;
             cp_.reset(from - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI, sq(3), 400);
             cd_.reset(by == &lb ? std::max(40.0, fd_.x) : std::max(40.0, f * CARRIER_W_CM / std::max(1, by->width)), sq(40), 400);
+            double e = 90 - ft_.x + CAMERA_PITCH_DEG;   // the doll above level, last seen
+            lifted_dist_ = std::max(30.0, fd_.x);
+            lifted_ = hands_first && lifted_dist_ < LIFTED_NEAR_CM && CAMERA_HEIGHT_CM + lifted_dist_ * std::tan(std::max(-80.0, std::min(80.0, e)) * M_PI / 180) > LIFTED_CM;
             carrier_side_ = 0;
             if (chase) {
                 cp_.v = std::max(-CHASE_MAX_DEG_S, std::min(CHASE_MAX_DEG_S, fp_.v));

@@ -70,6 +70,7 @@ double person_x = 0, person_y = 0, person_face = 0;
 double PERSON_P = 0.85, HOLD_BACK = 0.4;
 const double PERSON_H_CM = 170, PERSON_W_CM = 45, HANDS_CM = 80;
 const unsigned PERSON_LEAD_MS = 1500;
+unsigned HOLD_MS = 0;                        // SIM_HOLD_MS: there, they stand with it in their hands this long (ride 20261228_203652)
 unsigned LIFT_MS = 1200;                     // SIM_LIFT_MS, SIM_CARRY_V (cm/s, the slowest; to twice that): ride
 double CARRY_V = 0;                          // 20261228_000545: lifted in 0.5 s, out of the picture 0.5 s later
 const double SPECULAR_DEG = 40;              // the sonar hears a wall only within this of square on (or its corners)
@@ -727,10 +728,14 @@ int main(int argc, char** argv) {
     if (getenv("SIM_MOVE_HIT")) MOVE_HIT = atof(getenv("SIM_MOVE_HIT"));
     if (getenv("SIM_MOVE_VERIFY")) MOVE_VERIFY = atof(getenv("SIM_MOVE_VERIFY"));
     if (getenv("SIM_GENERAL_SCALE")) GENERAL_SCALE = atof(getenv("SIM_GENERAL_SCALE"));
+    if (getenv("SIM_HOLD_MS")) HOLD_MS = atoi(getenv("SIM_HOLD_MS"));
     if (getenv("SIM_LIFT_MS")) LIFT_MS = atoi(getenv("SIM_LIFT_MS"));
     if (getenv("SIM_CARRY_V")) CARRY_V = atof(getenv("SIM_CARRY_V"));
 #ifdef FOLLOW_TARGET_CHASE
     follow.own_move = SEEK_TURN_GRACE;
+    if (getenv("SIM_HANDS_FIRST")) follow.hands_first = atoi(getenv("SIM_HANDS_FIRST")) != 0;
+    if (getenv("SIM_UP_LOOK")) SEEK_UP_LOOK = atoi(getenv("SIM_UP_LOOK"));
+    if (getenv("SIM_UP_MID")) SEEK_UP_MID_TILT = atoi(getenv("SIM_UP_MID"));
     if (getenv("SIM_STILL")) follow.still_things = atoi(getenv("SIM_STILL")) != 0;
     bag_on = getenv("SIM_BAG") && atoi(getenv("SIM_BAG")) != 0;
     if (bag_on) { double a = seed * 2.4; for (int k = 0; k < 12; k++, a += M_PI / 6) { bag_x = mx + 70 * cos(a); bag_y = my + 70 * sin(a); if (!blocked(mx, my, bag_x, bag_y)) break; } }
@@ -740,7 +745,7 @@ int main(int argc, char** argv) {
 #endif
     std::mt19937 mrng(seed * 92821 + 3);
     auto mU = [&]() { return uniform_real_distribution<double>(0, 1)(mrng); };
-    double m_tx = 0, m_ty = 0, m_v = 0; unsigned m_rest_until = 0; bool m_started = false;
+    double m_tx = 0, m_ty = 0, m_v = 0; unsigned m_rest_until = 0, m_held = 0; bool m_started = false;
     bool person_model = !getenv("SIM_PERSON") || atoi(getenv("SIM_PERSON")) != 0;
     if (getenv("SIM_HOLD_BACK")) HOLD_BACK = atof(getenv("SIM_HOLD_BACK"));
     if (getenv("SIM_PERSON_P")) PERSON_P = atof(getenv("SIM_PERSON_P"));
@@ -785,7 +790,7 @@ int main(int argc, char** argv) {
                 double dx = m_tx - mx, dy = m_ty - my, d = hypot(dx, dy), st = m_v * 0.002;
                 if (d <= st) {
                     mx = m_tx; my = m_ty;
-                    if (person_model) { m_phase = 4; m_phase_t = now; }
+                    if (person_model) { if (!m_held) m_held = now; if (now - m_held >= HOLD_MS) { m_phase = 4; m_phase_t = now; m_held = 0; } }
                     else { m_phase = 0; carried = false; m_rest_until = now + (unsigned)(4000 + 8000 * mU());
                            events.push_back({now / 1000.0, "SIM: the doll is set down"}); }
                 } else { mx += dx / d * st; my += dy / d * st; }
