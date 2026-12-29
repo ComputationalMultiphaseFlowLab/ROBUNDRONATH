@@ -934,10 +934,22 @@ a person. This is implemented in \texttt{main/mickey\_seeker.h} (driving) and
     Mickey, then drives with the head straight ahead. It stops about 65\,cm
     away and drives again beyond 85\,cm. A Mickey already found is followed
     out to 6\,m.
+  \item \emph{Steering while driving.} As long as Mickey is within about 14
+    degrees of straight ahead, ROBU steers toward him by running one wheel
+    slightly faster. Further aside, it stops and turns (T7 in
+    Table~\ref{tab:follow-todo}).
   \item \emph{Pick-ups.} If Mickey leaves the picture next to a person, at the
     picture's edge or moving fast, ROBU takes it as picked up. The head then
     follows the person, and ROBU keeps 100--130\,cm away. If the person leaves
     the picture, the head looks on the side they went to first.
+  \item \emph{Looking higher after a pick-up.} If Mickey is lost while off the
+    floor, the looks of the next 60\,s point higher, starting on the side he
+    left. Every second look adds a row higher still, which shows a Mickey held
+    in the hand from about 0.4 to 1.7\,m away. Seeing him on the floor again
+    ends this.
+  \item \emph{Camera height and angle.} Mickey's height off the floor is worked
+    out from the camera: 12\,cm up (measured), looking about 4.5 degrees down
+    with the head level (from the recordings, give or take 2 degrees).
   \item \emph{No false pick-ups.} If ROBU's own head or body movement took
     Mickey out of the picture, that is not a pick-up. ROBU finishes its turn
     and looks there first.
@@ -946,14 +958,22 @@ a person. This is implemented in \texttt{main/mickey\_seeker.h} (driving) and
   \item \emph{Walls on the floor map.} The sonar sits on the head. Readings
     with the head tilted up more than 15 degrees put no walls on the map: they
     may come from a person or a table top.
+    Only walls put on the map in the last 30\,s count while following.
+  \item \emph{Veering away from a wall at one side.} If the map shows a wall at
+    one side only, and it is not yet close (over about 18\,cm ahead), ROBU
+    slows down and steers away from it instead of stopping.
   \item \emph{A glance before a detour.} If the map shows a wall at one side,
     the sonar reads clear ahead, and Mickey or the person is in view, ROBU
     stops and turns the head to that side. With 30\,cm or more of room there,
     it takes the wall off the map and goes on. Otherwise it goes round (a
     detour).
+  \item \emph{Is the camera really turning?} The picture must shift when the
+    head turns. If it does not, twice running, ROBU takes the head servos as
+    stuck (no power, for example) and holds the head for 2\,s. Blurred pictures
+    and very plain ones do not count.
   \item \emph{Looks at unseen floor.} While searching, ROBU looks at most three
-    times from one place, then goes somewhere else. This does not yet count
-    every look (T3 in Table~\ref{tab:follow-todo}).
+    times from one place, then goes somewhere else. Only looks at unseen
+    floor count so far (T6 in Table~\ref{tab:follow-todo}).
 \end{itemize}
 
 \paragraph{Simulator.} The simulated sonar hears table tops when tilted up,
@@ -974,23 +994,38 @@ recording it did 60\,\% of the time.
 \subsection{Following Mickey: to do}
 \label{sec:follow-todo}
 
-This is a plan. None of the changes in Table~\ref{tab:follow-todo} is made
-yet. They come from the same recording, where detours took 25\,\% of the time
-(166\,s):
+Checked against the code on 29 December 2026: none of the changes in
+Table~\ref{tab:follow-todo} is finished. The parts of T2, T5, T6 and T7 that
+already work are described in Section~\ref{sec:follow}, and the table lists only
+what is left. T1 to T3 come
+from the recording \texttt{20261229\_091408} (7\,min, 29 December 2026), the
+first with the corrected camera angle. ROBU followed a carried Mickey for about
+60\,s without a long loss, and Mickey had been seen within the last 3\,s for
+68\,\% of the time. Three problems remained:
+
+\begin{itemize}
+  \item \emph{Glances while following.} ROBU stopped 26 times to turn its head
+    to a wall on its map, and 22 times there was no wall. Of the 21 times
+    Mickey was lost for over 1.5\,s, 6 began during a glance. The worst came as
+    Mickey was carried through a door: he was not found again for 49\,s.
+  \item \emph{Narrow gaps.} Between the sofa and the TV unit ROBU made two
+    detours and saw Mickey only briefly for 43\,s.
+  \item \emph{Mickey lifted close to ROBU.} The head follows him up but stays
+    straight ahead, so he leaves the picture at the side. Finding him again
+    took 2 to 8\,s.
+\end{itemize}
+
+T4 to T7 are left from the recording \texttt{20261228\_163829}
+(28 December 2026):
 
 \begin{itemize}
   \item \emph{The person's feet, 2 detours, 36\,s.} ROBU put the person about
     120\,cm away, heard their foot at 46\,cm, and drove round them.
-  \item \emph{Door frames and furniture at the side, about 6 detours, about
-    50\,s.} Mickey was in view through a gap, but the sonar heard the gap's
-    edge at 40--50\,cm.
   \item \emph{Twelve false ``camera not turning'' alarms, 2\,s or more each.}
     The head was turning. Blank walls and blur usually fooled the check. At
     least once ROBU dropped a Mickey in plain view, for about 5\,s.
   \item \emph{Repeated looks, about 14\,s.} ROBU looked six times from one
     place, despite the limit of three.
-  \item \emph{Glances, up to 8 times, 1--4\,s each.} After a glance to the side,
-    ROBU sometimes took Mickey as picked up.
 \end{itemize}
 
 \begin{table}[ht]
@@ -999,44 +1034,54 @@ yet. They come from the same recording, where detours took 25\,\% of the time
 \toprule
 & What & Tested how & Done when \\
 \midrule
-T1 & Stop at the person's feet: something close where the person is in the
+T1 & No glances while Mickey or the person carrying him is in view: keep
+  watching him and drive on. Glance only if the sonar hears something close
+  ahead, or once he is out of view. The sonar's emergency stop stays &
+  Simulator, counting bumps; floor test & No loss begins with a glance; no
+  more bumps \\
+T2 & Narrow gaps and door frames: also veer when the sonar hears the gap's edge
+  or the wall is close, with Mickey in view through the gap, and go through
+  slowly instead of a detour &
+  Simulator, then a floor test of its own & Fewer detours; no more bumps \\
+T3 & Mickey lifted close to ROBU: turn the head sideways after him at once,
+  not only up & Simulator with close pick-ups; floor test & Mickey stays in
+  the picture, or is found again within 2\,s \\
+\midrule
+T4 & Stop at the person's feet: something close where the person is in the
   picture is the person, so wait there & Simulator with a carried Mickey &
   No detour round the person \\
-T2 & The camera check: trust it only when the picture has enough detail, and
-  never drop a Mickey in view & Replay of the recordings & No false alarms; a
+T5 & The camera check: fewer false alarms (it still went off 7 times in the
+  latest recording), and never drop a Mickey in view & Replay of the recordings & No false alarms; a
   camera that is really stuck is still found \\
-T3 & The limit of three looks counts every kind of look & Simulator & Never
+T6 & The limit of three looks counts every kind of look, not only those at
+  unseen floor & Simulator & Never
   more than three from one place \\
-T4 & Mickey leaving the picture because of a glance is never a pick-up &
-  Replay; simulator & No pick-up right after a glance \\
-T5 & Door frames: with Mickey in view through the gap, steer slightly away
-  from the edge and go through slowly, instead of a detour & Simulator, then a
-  floor test of its own & Fewer detours; no more bumps \\
-\midrule
-T6 & After a pick-up, look first where Mickey left the picture, with the head
-  up, and lower only after that & Simulator with quick pick-ups; floor test &
-  Found again within a few seconds \\
-T7 & Cheaper glances: only for walls put on the map recently, and not again
-  straight after a clear one & Simulator & Less time standing still; no more
-  bumps \\
-T8 & Smoother driving: steer toward the person while moving, instead of
-  stop, turn, go & Simulator, then a floor test of its own & ROBU stands
+T7 & Smoother driving: larger turns made while moving too, instead of stop,
+  turn, go & Simulator, then a floor test of its own & ROBU stands
   still for much less than half the time \\
 \bottomrule
 \end{tabular}
-\caption{The plan for following Mickey, in order. T6 to T8 are left from the
-  earlier plan (F3 to F5).}
+\caption{The plan for following Mickey, in order.}
 \label{tab:follow-todo}
 \end{table}
 
-T1 to T4 are small and come first, together. T5 may save the most time but
-could cause bumps, so it comes on its own. T8 is the largest change and comes
-last. An earlier version, in which ROBU turned and drove while the head
+T1 comes first: it is small and removes the most common cause of long losses.
+T2 could cause bumps, so it comes on its own. T7 is the largest change and
+comes last. An earlier version, in which ROBU turned and drove while the head
 followed Mickey, never settled on it.
 
-\paragraph{Also open.} False walls also stop ROBU while it is still
-searching. In one test it turned away from a far-off Mickey because of one.
-The glance could be used there too.
+\paragraph{Also open.}
+\begin{itemize}
+  \item \emph{The floor camera.} Its own calibration still has the wrong camera
+    height and angle, so it misses most obstacles. With the correct values, on
+    two recordings, it noticed 65--91\,\% of them instead of 0--19\,\%, but
+    false stops doubled (33 instead of 16 in 377 checks) and many obstacles
+    were placed too far away. It needs tuning before the correct values are
+    used.
+  \item \emph{False walls while searching.} In one test ROBU turned away from a
+    far-off Mickey because of one. A glance could help there, as Mickey is not
+    being followed yet.
+\end{itemize}
 
 \subsection{How good ROBU is: published results, targets and a fixed test}
 \label{sec:benchmark}
@@ -1116,7 +1161,7 @@ Distance it follows Mickey from & 4--6\,m & 4--6\,m & 640-pixel video, size of
   \item A wide-angle camera: people stay in view longer, but Mickey looks
     smaller far away.
 \end{enumerate}
-The changes T1 to T5 in Table~\ref{tab:follow-todo} cost nothing and come
+The changes T1 to T6 in Table~\ref{tab:follow-todo} need no new parts and come
 first.
 
 \paragraph{The fixed test.} Repeating the same test shows whether a change
@@ -1300,7 +1345,7 @@ ROBU makes that hard:
 \begin{itemize}
   \item it spins in place most of the time, and one camera cannot measure
     depth from a pure rotation;
-  \item its camera is 3.6\,cm off the floor, the rooms are dim, and many
+  \item its camera is 12\,cm off the floor, the rooms are dim, and many
     walls are bare;
   \item the head and the body move in turns, never smoothly.
 \end{itemize}
