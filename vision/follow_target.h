@@ -160,11 +160,13 @@ struct FollowTarget {
 
     bool on = false;
     // above this height (cm over the floor, from a box's direction and size-distance) a teddy bear is
-    // not the doll: something on a wall or a shelf (0: any height; Find Mickey sets it). Level is
-    // taken as tilt 90 (the camera looks a little higher: this errs toward believing a box)
+    // not the doll: something on a wall or a shelf (0: any height; Find Mickey sets it)
     double max_height_cm = 0;
-    static constexpr double CAMERA_HEIGHT_CM = 3.6;
-    static constexpr double CAMERA_PITCH_DEG = 11.5;   // above level at tilt 90 (floor_cam.txt, learnt)
+    // The height measured on ROBU (2026-12-29), the pitch from the rides of 2026-12-28 and 29 with it: a floor-standing
+    // doll's feet from 0.5 to 3 m, and walls' feet against the sonar (each +-2 degrees). Not from floor_cam.txt: that fit
+    // (3.6 cm, 11.5 degrees up) came from wrong boundaries, and put a doll on the floor 1.6 m away 60 cm up
+    static constexpr double CAMERA_HEIGHT_CM = 12;
+    static constexpr double CAMERA_PITCH_DEG = -4.5;   // above level at tilt 90 (it looks a little down)
     // with max_height_cm set (Find Mickey), a far box must also look like the doll: this sure, and
     // taller than wide (a rock on a shelf, magnified, was square at 0.53; a round Mickey plush on a
     // shelf, ride 20261226_151115, 0.93 x). The doll's own boxes are 1.3-1.5 x as tall as wide out to
@@ -246,12 +248,12 @@ struct FollowTarget {
     // at the hands, the middle and the feet so the frames are sharp. Not finding the doll on them is no reason to
     // stop: they may hold it facing away. Only the doll seen again, or the person lost, ends CARRIER
     static constexpr double CARRIER_HANDS_CM = 80, CARRIER_FEET_CM = 12, CARRIER_VIEW_DEG = 30;   // of the 38 deg view
-    static constexpr double CARRIER_TILT_UP = 55;   // the highest look (degrees: tilt 90 level)
+    double carrier_tilt_up = 40;   // the highest look (the servo's degrees: the camera's axis 45 up)
     static constexpr unsigned CARRIER_DWELL_MS = 450;
     // HANDS FIRST (ride 20261228_203652 at 188, 827 and 912 s: Mickey lifted close by, seen up to 80 degrees above level;
     // the person not seen yet, the head dropped to the floor and saw the sofa): picked up off the floor (over LIFTED_CM), the
     // head stays up at the hands' height for HANDS_FIRST_MS, and on the side they went to while they are not seen
-    static constexpr double LIFTED_CM = 40, LIFTED_TILT_UP = 40, LIFTED_NEAR_CM = 70;   // (further off, legs and hands show together)
+    static constexpr double LIFTED_CM = 40, LIFTED_TILT_UP = 25, LIFTED_NEAR_CM = 70;   // (further off, legs and hands show together)
     static constexpr unsigned HANDS_FIRST_MS = 1350;
     bool hands_first = true;    // (false: as before; the simulator's comparison)
     bool lifted_ = false;
@@ -391,7 +393,7 @@ struct FollowTarget {
             bool both = cut_both(d.box, frame_w, frame_h);
             float start_min = max_height_cm > 0 && !both && !(cut && verify(d.box, now)) ? (float)STRICT_MIN_SCORE : MIN_SCORE;   // STRICT_NEAR
             if (max_height_cm > 0) {
-                double up = 90 - (ht + std::atan((cy - frame_h / 2.0) / f) * 180 / M_PI);   // degrees above level
+                double up = 90 + CAMERA_PITCH_DEG - (ht + std::atan((cy - frame_h / 2.0) / f) * 180 / M_PI);   // degrees above level
                 double dd = size_distance(d.box, frame_w, frame_h, f);
                 if (dd > 0 && up > 0 && CAMERA_HEIGHT_CM + dd * std::tan(std::min(up, 80.0) * M_PI / 180) > max_height_cm &&
                     !carried(d.box, now) && !near_verified(hp - std::atan((cx - frame_w / 2.0) / f) * 180 / M_PI + bw(tc), now))
@@ -491,7 +493,7 @@ struct FollowTarget {
             auto tilt_for = [&](double h_cm) {
                 return 90 - (std::atan((h_cm - CAMERA_HEIGHT_CM) / std::max(30.0, cd_.x)) * 180 / M_PI - CAMERA_PITCH_DEG);
             };
-            double th = std::max(CARRIER_TILT_UP, tilt_for(CARRIER_HANDS_CM)), tf = tilt_for(CARRIER_FEET_CM);
+            double th = std::max(carrier_tilt_up, tilt_for(CARRIER_HANDS_CM)), tf = tilt_for(CARRIER_FEET_CM);
             double hands = std::max(LIFTED_TILT_UP, 90 - (std::atan((CARRIER_HANDS_CM - CAMERA_HEIGHT_CM) /
                                std::max(30.0, std::min(cd_.x, lifted_dist_))) * 180 / M_PI - CAMERA_PITCH_DEG));
             double want_t = (th + tf) / 2;

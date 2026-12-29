@@ -159,21 +159,21 @@ static const double   SEEK_SPIN_ROOM_CM = 30;    // toward the side LOOK's senso
                                                  // sweeps round); under this both sides: back off first
 static const int      SEEK_SCAN_N       = 4;
 static const int      SEEK_SCAN_PAN[SEEK_SCAN_N] = {20, 67, 113, 160};   // 47 apart: the view is 50 wide
-static const int      SEEK_SCAN_TILT    = 96;    // the camera's axis 5.5 degrees up (it looks 11.5 up at tilt 90):
-                                                 // a floor doll's middle is 1-20 degrees up (4 m - 25 cm)
+static const int      SEEK_SCAN_TILT    = 96;    // the camera's axis 10.5 degrees down (it looks 4.5 down at tilt 90): the
+                                                 // floor from 20 cm; a floor doll's middle is level with the camera
 static const unsigned SEEK_DWELL_MS     = 700;   // each position looked at this long once the head is there
                                                  // (the video's delay, detection, three sightings)
 // PICKED UP (ride 20261228_203652: 11 of 20 losses that led to a LOOK began with Mickey up or carried, and every LOOK saw
 // the floor only): lost while off the floor (his middle over SEEK_UP_CM, or a person carrying him followed), the LOOKs of
 // the next SEEK_UP_MS look higher: one row at SEEK_UP_MID_TILT, or first a row at SEEK_UP_TILT (22-60 degrees up: hands
-// from 0.5 to 1.8 m away; SEEK_SCAN_TILT shows them from ~1.7 m on) from the side he left on, then the floor's row back
+// from 0.4 to 1.7 m away; SEEK_SCAN_TILT shows them from ~4.5 m on) from the side he left on, then the floor's row back
 static int            SEEK_UP_LOOK      = 2;     // 0: as before; 1: every LOOK one row, at SEEK_UP_MID_TILT; 2: and every second LOOK both
                                                  // rows (seek_sim: both rows every LOOK, or in the first, tracked him less)
-static int            SEEK_UP_MID_TILT  = 84;    // one row, no slower: 2 degrees down to 36 up, the floor from ~1.5 m, hands from ~1 m
+static int            SEEK_UP_MID_TILT  = 70;    // one row, no slower: 3.5 degrees down to 34.5 up: hands from ~1 m, a floor doll from ~2 m
 static const double   SEEK_UP_CM        = 40;
 static const int      SEEK_UP_N         = 2;     // (this many sightings running, up or down again: one box is noisy)
 static const unsigned SEEK_UP_MS        = 60000;
-static const int      SEEK_UP_TILT      = 60;
+static int            SEEK_UP_TILT      = 44;
 static const unsigned SEEK_UP_ROW_MS    = 150;   // the head's move between the rows, on top of the dwell
 static const unsigned SEEK_LOOK_MAX_MS  = 6000;  // a LOOK at most this long (the head not getting there)
 static const int      SEEK_ROAM_POWER   = 450;   // roaming: obstacle avoidance's top power (it uses 490)

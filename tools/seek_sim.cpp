@@ -347,7 +347,7 @@ struct Robu {
 };
 
 // ---------------- the camera and the Mickey model (measured: detect_model.py) ----------------
-const double F = 692, W = 640, H = 480, CAM_PITCH = 11.5, CAM_H = 3.6, DOLL_W = 15.2, DOLL_H = 25.4;
+const double F = 692, W = 640, H = 480, CAM_PITCH = -4.5, CAM_H = 12, DOLL_W = 15.2, DOLL_H = 25.4;
 double DET_SCALE = 1;
 // the blur: from how fast the camera turns in the room (the body's turn and the head's together: a head turning
 // back against a spin keeps the view still), SIM_BLUR_WORLD=0: from the body's turn alone (as before)
@@ -736,6 +736,8 @@ int main(int argc, char** argv) {
     if (getenv("SIM_HANDS_FIRST")) follow.hands_first = atoi(getenv("SIM_HANDS_FIRST")) != 0;
     if (getenv("SIM_UP_LOOK")) SEEK_UP_LOOK = atoi(getenv("SIM_UP_LOOK"));
     if (getenv("SIM_UP_MID")) SEEK_UP_MID_TILT = atoi(getenv("SIM_UP_MID"));
+    if (getenv("SIM_UP_TILT")) SEEK_UP_TILT = atoi(getenv("SIM_UP_TILT"));
+    if (getenv("SIM_CARRIER_UP")) follow.carrier_tilt_up = atof(getenv("SIM_CARRIER_UP"));
     if (getenv("SIM_STILL")) follow.still_things = atoi(getenv("SIM_STILL")) != 0;
     bag_on = getenv("SIM_BAG") && atoi(getenv("SIM_BAG")) != 0;
     if (bag_on) { double a = seed * 2.4; for (int k = 0; k < 12; k++, a += M_PI / 6) { bag_x = mx + 70 * cos(a); bag_y = my + 70 * sin(a); if (!blocked(mx, my, bag_x, bag_y)) break; } }
