@@ -71,6 +71,7 @@
 #define MICKEY_SEEKER_H
 #define SEEK_HAS_PURSUE 1   // PURSUE and stalled()
 #include "avoider.h"
+#include "../motor/head_config.h"
 #include "explore_map.h"
 #include <algorithm>
 #include <cmath>
@@ -158,8 +159,8 @@ static const double   SEEK_SPIN_DEG     = 180;   // not seen all round the head'
 static const double   SEEK_SPIN_ROOM_CM = 30;    // toward the side LOOK's sensor found more room (the front
                                                  // sweeps round); under this both sides: back off first
 static const int      SEEK_SCAN_N       = 4;
-static const int      SEEK_SCAN_PAN[SEEK_SCAN_N] = {20, 67, 113, 160};   // 47 apart: the view is 50 wide
-static const int      SEEK_SCAN_TILT    = 96;    // the camera's axis 10.5 degrees down (it looks 4.5 down at tilt 90): the
+static const int      SEEK_SCAN_PAN[SEEK_SCAN_N] = {look_pan(20), look_pan(67), look_pan(113), look_pan(160)};   // 47 apart: the view is 50 wide
+static const int      SEEK_SCAN_TILT    = look_tilt(96);    // the camera's axis 10.5 degrees down (it looks 4.5 down at tilt 90): the
                                                  // floor from 20 cm; a floor doll's middle is level with the camera
 static const unsigned SEEK_DWELL_MS     = 700;   // each position looked at this long once the head is there
                                                  // (the video's delay, detection, three sightings)
@@ -169,11 +170,11 @@ static const unsigned SEEK_DWELL_MS     = 700;   // each position looked at this
 // from 0.4 to 1.7 m away; SEEK_SCAN_TILT shows them from ~4.5 m on) from the side he left on, then the floor's row back
 static int            SEEK_UP_LOOK      = 2;     // 0: as before; 1: every LOOK one row, at SEEK_UP_MID_TILT; 2: and every second LOOK both
                                                  // rows (seek_sim: both rows every LOOK, or in the first, tracked him less)
-static int            SEEK_UP_MID_TILT  = 70;    // one row, no slower: 3.5 degrees down to 34.5 up: hands from ~1 m, a floor doll from ~2 m
+static int            SEEK_UP_MID_TILT  = look_tilt(70);    // one row, no slower: 3.5 degrees down to 34.5 up: hands from ~1 m, a floor doll from ~2 m
 static const double   SEEK_UP_CM        = 40;
 static const int      SEEK_UP_N         = 2;     // (this many sightings running, up or down again: one box is noisy)
 static const unsigned SEEK_UP_MS        = 60000;
-static int            SEEK_UP_TILT      = 44;
+static int            SEEK_UP_TILT      = look_tilt(44);
 static const unsigned SEEK_UP_ROW_MS    = 150;   // the head's move between the rows, on top of the dwell
 static const unsigned SEEK_LOOK_MAX_MS  = 6000;  // a LOOK at most this long (the head not getting there)
 static const int      SEEK_ROAM_POWER   = 450;   // roaming: obstacle avoidance's top power (it uses 490)
@@ -311,7 +312,7 @@ static const unsigned SEEK_ROAM_MIN_MS  = 1000;  // roaming at least this long b
 static const unsigned SEEK_DETOUR_MIN_MS = 5000; // going round something at least this long ...
 static const unsigned SEEK_DETOUR_MAX_MS = 12000;// ... and at most this long
 static const unsigned SEEK_VIDEO_MS     = 1500;  // no view of the doll (found or not) this long: wait, stopped
-static const int      SEEK_TILT_MAX     = 129;   // RCBot3's CAMERA_TILT_DOWN_MAX
+static const int      SEEK_TILT_MAX     = LOOK_DOWN_MAX;   // (motor/head_config.h)
 static const double   SEEK_BACKOFF_CM   = 12;    // there and the doll lost from view (too close to be recognised):
 static const int      SEEK_BACKOFF_POWER = 430;  // back off this far, slowly, once, and look again
 static const double   SEEK_BACKED_FILL  = 0.35;  // backed off: in view this big (or this near) counts as there,
@@ -970,7 +971,7 @@ private:
         fflush(stdout);
         if (log) log(text);
     }
-    static int clamp_tilt(double t) { return (int)lround(t < 10 ? 10 : t > SEEK_TILT_MAX ? SEEK_TILT_MAX : t); }
+    static int clamp_tilt(double t) { return (int)lround(head_clamp<double>(t, LOOK_UP_MIN + HEAD_MARGIN_DEG, SEEK_TILT_MAX)); }
     void enter(State s, unsigned now, bool head_mine) {   // each phase a new motion step for ROBU
         st_ = s;
         since_ = now;
@@ -1272,7 +1273,7 @@ private:
         motion(0, now);
         int l = glance_ & 1 ? 0 : 2;   // the lane: right, left
         head_mine_ = true;
-        pan = (int)lround(90 + (l - 1) * SEEK_GLANCE_DEG);
+        pan = look_pan((int)lround(90 + (l - 1) * SEEK_GLANCE_DEG));
         tilt = 90;
         if (now - glance_at_ >= SEEK_GLANCE_MAX_MS) glance_cm_ = 0;   // no answer
         else if (fabs(head - pan) > 3 || now - last_edge_ < 100) { glance_n_ = 0; return; }

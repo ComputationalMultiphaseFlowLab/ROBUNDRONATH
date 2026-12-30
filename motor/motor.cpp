@@ -115,8 +115,7 @@ bool CameraHead::open()
 }
 void CameraHead::write_angle(int channel, double angle)
 {
-	if (angle < 0) angle = 0;
-	if (angle > 180) angle = 180;
+	angle = channel == PAN_CH ? servo_pan(angle) : servo_tilt(angle);   // the servo's, within its limits
 	int min_us = channel == PAN_CH ? 600 : 750, max_us = channel == PAN_CH ? 2500 : 2250;
 	int min_duty = (int)(min_us * frequency / 1e6 * 0xffff);          // adafruit_motor.servo
 	int duty_range = (int)(max_us * frequency / 1e6 * 0xffff - min_duty);
@@ -263,17 +262,15 @@ void GOPI::move_bot(int direction,long double halt_time,int power)
 void GOPI::look(int x_direction,int y_direction)
 {
 
-	if(x_direction <= 0) x_direction = 0;
-	if(x_direction >= 180) x_direction = 180;
-	if(y_direction <=0) y_direction = 0;
-	if(y_direction >= 180) y_direction = 180;
+	x_direction = look_pan(x_direction);    // (head_config.h)
+	y_direction = look_tilt(y_direction);
 
 	if (head.ok()) {
 		head.move(x_direction, y_direction);
 		return;
 	}
 	if (!myFunction) return;
-        PyObject* args = Py_BuildValue("(dd)", (double)x_direction, (double)y_direction);
+        PyObject* args = Py_BuildValue("(dd)", servo_pan(x_direction), servo_tilt(y_direction));
         PyObject* myResult = PyObject_CallObject(myFunction, args);
         Py_XDECREF(myResult);
         Py_XDECREF(args);

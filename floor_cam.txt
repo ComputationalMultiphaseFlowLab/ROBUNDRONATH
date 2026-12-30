@@ -1,0 +1,24 @@
+# rc_remote3's floor camera calibration (learnt from the ultrasonic sensor; delete to relearn)
+# v2  pitch_deg(down)  height_cm  focal_px(640 wide)  samples  rms_rows; then the samples: s row distance_cm
+v2 -13.5 5.7 692 14 1.53013
+s 431 175
+s 431 157
+s 431 175
+s 431 157
+s 431 174
+s 431 156
+s 431 156
+s 431 176
+s 431 156
+s 431 176
+s 431 157
+s 431 174
+s 431 157
+s 261 100
+s 393 34
+s 301 74
+s 299 49
+s 438 38
+s 459 80
+s 399 94
+s 379 86

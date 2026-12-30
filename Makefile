@@ -41,7 +41,7 @@ endif
 # Programs and objects are built here, beside this Makefile (the programs find their files from here).
 
 # headers of the shared robot code (GPIO pins, motors, camera servos, sensors)
-ROBOT_HEADERS = motor/gpio_pin.h motor/motor.h
+ROBOT_HEADERS = motor/gpio_pin.h motor/motor.h motor/head_config.h
 
 CFLAGS=-O2 -g `pkg-config --cflags opencv`
 LDFLAGS=`pkg-config --libs opencv`
@@ -56,7 +56,7 @@ RCBOT3: main/RCBot3.cpp build/gpio_pin.o build/motor.o $(ROBOT_HEADERS) motor/wh
 	g++ -O2 build/gpio_pin.o build/motor.o -I/usr/include/python3.7/ main/RCBot3.cpp -I/usr/local/include -L/usr/local/lib -L/usr/lib/python3.7/config-3.7m-arm-linux-gnueabihf -lwiringPi -pthread -lpython3.7 -o RCBot3.exe
 
 # rc_remote3 shows ROBU's video with object detection in its own window (needs SDL2 + OpenCV)
-REMOTE: main/rc_remote3.cpp $(VOICE_EXE) main/voice_input.h main/voice_commands.h $(VIDEO_OBJS) $(IPAD_OBJ) connectivity/web_remote.h build/floor_vision.o vision/floor_vision.h vision/follow_target.h vision/detection_worker.h \
+REMOTE: main/rc_remote3.cpp motor/head_config.h $(VOICE_EXE) main/voice_input.h main/voice_commands.h $(VIDEO_OBJS) $(IPAD_OBJ) connectivity/web_remote.h build/floor_vision.o vision/floor_vision.h vision/follow_target.h vision/detection_worker.h \
         connectivity/robu_link.h telemetry/ride_log.h telemetry/wheel_log.h telemetry/robu_status.h main/avoider.h main/mickey_seeker.h \
         main/remote_config.h main/remote_input.h main/remote_canvas.h main/remote_panels.h vision/turn_check.h vision/turn_match.h
 	$(CXX) -std=c++17 -O2 -Wall $(IPAD_FLAGS) main/rc_remote3.cpp $(VIDEO_OBJS) $(IPAD_OBJ) build/floor_vision.o $(shell sdl2-config --cflags --libs) $(OPENCV_FLAGS) $(IPAD_LIBS) -o rc_remote3.exe
@@ -69,11 +69,11 @@ VOICE_TEST: tools/voice_test.cpp main/voice_commands.h
 # and obstacle avoidance against a simulated ROBU and room
 FLOOR_TUNE: tools/floor_tune.cpp build/floor_vision.o vision/floor_vision.h build/yolox_detector.o
 	$(CXX) -std=c++17 -O2 -Wall tools/floor_tune.cpp build/floor_vision.o build/yolox_detector.o $(OPENCV_FLAGS) -o floor_tune.exe
-AVOID_SIM: tools/avoid_sim.cpp main/avoider.h
+AVOID_SIM: tools/avoid_sim.cpp motor/head_config.h main/avoider.h
 	$(CXX) -std=c++17 -O2 -Wall tools/avoid_sim.cpp -o avoid_sim.exe
 # seek_sim (on the Mac): Find Mickey (mickey_seeker.h, avoider.h, follow_target.h, unchanged) against a simulated
 # ROBU in a simulated flat, with ROBU's measured wheels, turns, sonar, Wi-Fi and Mickey-model hit rates
-SEEK_SIM: tools/seek_sim.cpp main/mickey_seeker.h main/avoider.h vision/follow_target.h vision/turn_check.h build/yolox_detector.o
+SEEK_SIM: tools/seek_sim.cpp motor/head_config.h main/mickey_seeker.h main/avoider.h vision/follow_target.h vision/turn_check.h build/yolox_detector.o
 	$(CXX) -std=c++17 -O2 -Wall tools/seek_sim.cpp build/yolox_detector.o $(OPENCV_FLAGS) -o seek_sim.exe
 
 # rc_remote3's newest-frame video receiver (connectivity/) and YOLOX detector (vision/)

@@ -5,6 +5,7 @@
 #define REMOTE_PANELS_H
 
 #include "remote_config.h"
+#include "../motor/head_config.h"
 #include "remote_canvas.h"
 #include "../telemetry/robu_status.h"
 #include <algorithm>
@@ -223,14 +224,15 @@ static void draw_panel(Canvas& c, const PanelState& s) {
         c.circle(lx + 4, y + 13, 3.5, cl);
         c.text(ct, lx + 12, y + 17, 10, s.cam == 1 ? INK : FAINT);
         c.text("pan " + std::to_string(s.pan), lx, y + 35, 10, INK);
-        c.text("tilt " + std::to_string(s.tilt) + (s.tilt >= (int)CAMERA_TILT_DOWN_MAX ? " low" : ""), lx, y + 50, 10, INK);
+        c.text("tilt " + std::to_string(s.tilt) + (s.tilt >= LOOK_DOWN_MAX ? " low" : ""), lx, y + 50, 10, INK);
         double mw = 104, mx = rx - mw, my = y - 10, mh = bot - 12 - my;
         c.rrect(mx, my, mw, mh, 8, WELL, CARD_EDGE);
-        double ly = my + 6 + 90 / CAMERA_TILT_DOWN_MAX * (mh - 12);   // level
+        double ly = my + 6 + (90.0 - LOOK_UP_MIN) / (LOOK_DOWN_MAX - LOOK_UP_MIN) * (mh - 12);   // level
         for (double dx = mx + 6; dx < mx + mw - 6; dx += 6) c.line(dx, ly, std::min(dx + 3, mx + mw - 6), ly, TRACK);
-        c.line(mx + mw / 2, my + 4, mx + mw / 2, my + mh - 4, TRACK);
-        double dx = mx + 7 + (180 - s.pan) / 180.0 * (mw - 14);
-        double dy = my + 7 + std::min((double)s.tilt, CAMERA_TILT_DOWN_MAX) / CAMERA_TILT_DOWN_MAX * (mh - 14);
+        double ax = mx + 7 + (LOOK_LEFT_MAX - 90.0) / (LOOK_LEFT_MAX - LOOK_RIGHT_MIN) * (mw - 14);   // ahead
+        c.line(ax, my + 4, ax, my + mh - 4, TRACK);
+        double dx = mx + 7 + (LOOK_LEFT_MAX - look_pan(s.pan)) / (double)(LOOK_LEFT_MAX - LOOK_RIGHT_MIN) * (mw - 14);
+        double dy = my + 7 + (look_tilt(s.tilt) - LOOK_UP_MIN) / (double)(LOOK_DOWN_MAX - LOOK_UP_MIN) * (mh - 14);
         c.circle(dx, dy, 6, mix(PURPLE, WELL, 0.6));
         c.circle(dx, dy, 3.5, PURPLE);
     }
@@ -251,6 +253,33 @@ static void draw_wheels(Canvas& c, bool link, double wl, double wr, double scale
         snprintf(t, sizeof(t), known ? "%.1f" : "--", v[i]);
         c.text_right(t, PANEL_W - 30, y + 10, 11, INK, true);
     }
+}
+
+// The head (BGR), below the system panel: where it is (from ROBU; have: known), the servos' angles for that,
+// its level position and its limits (motor/head_config.h)
+static void draw_head(Canvas& c, bool have, int pan, int tilt) {
+    c.m.setTo(BG);
+    c.rrect(16, 0, PANEL_W - 32, HEAD_H - 8, 12, CARD, CARD_EDGE);
+    auto off = [](int d, const char* more, const char* less, const char* none) {   // from ahead / level
+        return d == 0 ? std::string(none) : std::to_string(std::abs(d)) + (d > 0 ? more : less);
+    };
+    auto n = [](double v) { return std::to_string((int)lround(v)); };
+    const double LX = 30, NOW = 86, SERVO = 192, LEVEL = 262, LIMITS = 318;
+    c.text("Head", LX, 18, 12, INK, true);
+    c.text("now", NOW, 18, 10, FAINT);
+    c.text("servo", SERVO, 18, 10, FAINT);
+    c.text("level", LEVEL, 18, 10, FAINT);
+    c.text("servo limits", LIMITS, 18, 10, FAINT);
+    c.text("Pan", LX, 42, 11, FAINT);
+    c.text(have ? n(pan) + "  " + off(pan - 90, " left", " right", "ahead") : "--", NOW, 42, 11, INK);
+    c.text(have ? n(servo_pan(pan)) : "--", SERVO, 42, 11, INK, true);
+    c.text(n(PAN_LEVEL), LEVEL, 42, 11, INK);
+    c.text("L " + n(PAN_LEFT_MAX) + "  R " + n(PAN_RIGHT_MIN), LIMITS, 42, 11, INK);
+    c.text("Tilt", LX, 66, 11, FAINT);
+    c.text(have ? n(tilt) + "  " + off(tilt - 90, " down", " up", "level") : "--", NOW, 66, 11, INK);
+    c.text(have ? n(servo_tilt(tilt)) : "--", SERVO, 66, 11, INK, true);
+    c.text(n(TILT_LEVEL), LEVEL, 66, 11, INK);
+    c.text("up " + n(TILT_UP_MIN) + "  down " + n(TILT_DOWN_MAX), LIMITS, 66, 11, INK);
 }
 
 // System panel (BGR): ROBU's Pi, the link, the sensors

@@ -85,6 +85,72 @@ static bool start_rcbot3(const char* host, const char* port, bool& started) {
     return ok;
 }
 
+// Before connecting, if the user wants it: the Mac's code copied to ROBU (tools/mirror_to_robu.sh in repo), and
+// there the programs the remote uses built again: RCBot3 (driving, the head, the sensors) and client (the camera).
+// Each only if its sources are not those it was last built from here: compared by content (build/*.src), as ROBU's
+// clock may be wrong after it was off. A RCBot3 still running is stopped first, or the old one would go on.
+enum { UPDATE_DONE, UPDATE_FAILED, UPDATE_NO_ROBU };
+static int update_robu(const std::string& repo, const std::string& host) {
+    // runs a command and prints what it says; its exit status (-1: could not run)
+    auto run = [](const std::string& cmd, const char* stop_at, const char* bad, bool& bad_seen) {
+        FILE* p = popen(cmd.c_str(), "r");
+        if (!p) return -1;
+        char line[1024];
+        bool quiet = false;
+        while (fgets(line, sizeof(line), p)) {
+            if (stop_at && !strncmp(line, stop_at, strlen(stop_at))) quiet = true;
+            if (bad && !strncmp(line, bad, strlen(bad))) { bad_seen = true; continue; }
+            if (!quiet) { printf("  %s", line); fflush(stdout); }
+        }
+        int status = pclose(p);
+        return status != -1 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    };
+    bool bad = false;
+    printf("Updating ROBU's code...\n");
+    fflush(stdout);
+    setenv("ROBU_HOST", host.c_str(), 1);
+    setenv("ROBU_DIR", ROBU_DIR, 1);
+    if (run("\"" + repo + "/tools/mirror_to_robu.sh\" 2>&1", "Only on ROBU", nullptr, bad) != 0) {
+        printf("ROBU's code was not updated.\n");
+        fflush(stdout);
+        return UPDATE_NO_ROBU;
+    }
+    // no single quotes inside: the whole script travels in single quotes
+    std::string script =
+        std::string("cd ") + ROBU_DIR + " || exit 1\n"
+        "busy=$(pgrep -lx \"RCBot2.exe|CRAZYBot.exe|GETBALL.exe|straight_cal.exe|burst_cal.exe\" | tr \"\\n\" \" \")\n"
+        "if [ -n \"$busy\" ]; then echo \"Not building: ROBU is running $busy\"; echo UPDATE_BAD; exit 0; fi\n"
+        "mkdir -p build\n"
+        "sum() { cat \"$@\" | md5sum; }\n"
+        "a=$(sum Makefile main/RCBot3.cpp motor/*.h motor/*.cpp sensors/*.h)\n"
+        "b=$(sum Makefile connectivity/Client.cpp connectivity/PracticalSocket.* connectivity/config.h)\n"
+        "ra=1; rb=1\n"
+        "[ -x RCBot3.exe ] && [ \"$a\" = \"$(cat build/RCBot3.src 2>/dev/null)\" ] && ra=0\n"
+        "[ -x client.exe ] && [ \"$b\" = \"$(cat build/client.src 2>/dev/null)\" ] && rb=0\n"
+        "if [ $ra$rb = 00 ]; then echo \"ROBU programs are up to date: nothing to build\"; exit 0; fi\n"
+        "if pidof RCBot3.exe >/dev/null; then\n"
+        "  echo \"Stopping the RCBot3 that is still running...\"\n"
+        "  kill -TERM $(pidof RCBot3.exe client.exe); i=0\n"
+        "  while [ $i -lt 30 ] && pidof RCBot3.exe >/dev/null; do sleep 0.2; i=$((i+1)); done\n"
+        "  if pidof RCBot3.exe >/dev/null; then echo \"It does not stop: not building\"; echo UPDATE_BAD; exit 0; fi\n"
+        "fi\n"
+        "pa=; pb=\n"
+        "if [ $ra = 1 ]; then echo \"Building RCBot3 (driving, head, sensors)...\"; rm -f build/RCBot3.src;"
+        " make -B RCBOT3 >/tmp/rcbot3_build.log 2>&1 & pa=$!; fi\n"
+        "if [ $rb = 1 ]; then echo \"Building client (camera)...\"; rm -f build/client.src;"
+        " make -B client >/tmp/client_build.log 2>&1 & pb=$!; fi\n"
+        "if [ -n \"$pa\" ]; then if wait $pa; then echo \"$a\" >build/RCBot3.src; echo \"RCBot3 built\";"
+        " else echo \"RCBot3 NOT built:\"; grep -i error /tmp/rcbot3_build.log | head -5; echo UPDATE_BAD; fi; fi\n"
+        "if [ -n \"$pb\" ]; then if wait $pb; then echo \"$b\" >build/client.src; echo \"client built\";"
+        " else echo \"client NOT built:\"; grep -i error /tmp/client_build.log | head -5; echo UPDATE_BAD; fi; fi\n";
+    int rc = run(std::string("ssh -o BatchMode=yes -o ConnectTimeout=5 -o LogLevel=ERROR ") + ROBU_USER + "@" + host +
+                 " '" + script + "' 2>&1", nullptr, "UPDATE_BAD", bad);
+    if (rc != 0) printf("ROBU was lost while its programs were built.\n");
+    else printf(bad ? "ROBU's code is updated, but not all its programs are.\n" : "ROBU is up to date.\n");
+    fflush(stdout);
+    return rc != 0 ? UPDATE_NO_ROBU : bad ? UPDATE_FAILED : UPDATE_DONE;
+}
+
 static int open_socket(const char* host, const char* port) {
     struct addrinfo hints, *res = nullptr;
     memset(&hints, 0, sizeof(hints));

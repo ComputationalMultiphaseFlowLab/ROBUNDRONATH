@@ -38,6 +38,7 @@
 #define FOLLOW_TARGET_BODY 1   // body(), carrier(), track_pan(): ROBU's turns taken out, the person carrying the doll
 
 #include "yolox_detector.h"
+#include "../motor/head_config.h"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
@@ -98,7 +99,8 @@ struct FollowTarget {
     // against its stop and the Pi browned out):
     // the head stays this far inside the servos' travel, so a doll out of reach makes it hold
     // still instead of pressing a servo against its end stop
-    static constexpr double PAN_SAFE_MIN = 10, PAN_SAFE_MAX = 170, TILT_SAFE_MIN = 10;
+    static constexpr double PAN_SAFE_MIN = LOOK_RIGHT_MIN + HEAD_MARGIN_DEG, PAN_SAFE_MAX = LOOK_LEFT_MAX - HEAD_MARGIN_DEG,
+                            TILT_SAFE_MIN = LOOK_UP_MIN + HEAD_MARGIN_DEG;
     // unseen: the head follows the doll's predicted path at most this far from its last sighting
     static constexpr double COAST_MAX_DEG = 20;
     // a stuck camera: ROBU reports the angles it sent, not where the servos are, so the video
@@ -166,7 +168,7 @@ struct FollowTarget {
     // doll's feet from 0.5 to 3 m, and walls' feet against the sonar (each +-2 degrees). Not from floor_cam.txt: that fit
     // (3.6 cm, 11.5 degrees up) came from wrong boundaries, and put a doll on the floor 1.6 m away 60 cm up
     static constexpr double CAMERA_HEIGHT_CM = 12;
-    static constexpr double CAMERA_PITCH_DEG = -4.5;   // above level at tilt 90 (it looks a little down)
+    static constexpr double CAMERA_PITCH_DEG = HEAD_PITCH_DEG;   // above level at tilt 90 (head_config.h)
     // with max_height_cm set (Find Mickey), a far box must also look like the doll: this sure, and
     // taller than wide (a rock on a shelf, magnified, was square at 0.53; a round Mickey plush on a
     // shelf, ride 20261226_151115, 0.93 x). The doll's own boxes are 1.3-1.5 x as tall as wide out to
@@ -1045,10 +1047,11 @@ private:
     void plan_search(double sp, double st, double tilt_max) {
         std::vector<std::pair<double, double>> grid;
         for (double t : SEARCH_TILTS)
-            for (double p : SEARCH_PANS) grid.push_back({p, std::min(tilt_max, t)});
+            for (double p : SEARCH_PANS) grid.push_back({head_clamp(p, double(PAN_SAFE_MIN), double(PAN_SAFE_MAX)),
+                                                         std::min(tilt_max, std::max(double(TILT_SAFE_MIN), t))});
         search_.clear();
         search_i_ = 0;
-        double cp = std::min(180.0, std::max(0.0, sp)), ct = std::min(tilt_max, std::max(0.0, st));
+        double cp = look_pan(sp), ct = std::min(tilt_max, look_tilt(st));
         search_.push_back({cp, ct});
         for (size_t i = 0; i < grid.size(); i++)   // a grid direction where it starts: looked at already
             if (std::hypot(grid[i].first - cp, grid[i].second - ct) < 10) { grid.erase(grid.begin() + i); break; }

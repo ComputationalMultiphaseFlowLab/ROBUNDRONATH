@@ -347,7 +347,7 @@ struct Robu {
 };
 
 // ---------------- the camera and the Mickey model (measured: detect_model.py) ----------------
-const double F = 692, W = 640, H = 480, CAM_PITCH = -4.5, CAM_H = 12, DOLL_W = 15.2, DOLL_H = 25.4;
+const double F = 692, W = 640, H = 480, CAM_PITCH = HEAD_PITCH_DEG, CAM_H = 12, DOLL_W = 15.2, DOLL_H = 25.4;
 double DET_SCALE = 1;
 // the blur: from how fast the camera turns in the room (the body's turn and the head's together: a head turning
 // back against a spin keeps the view still), SIM_BLUR_WORLD=0: from the body's turn alone (as before)

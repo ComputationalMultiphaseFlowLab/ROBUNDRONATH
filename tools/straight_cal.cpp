@@ -28,7 +28,7 @@
 //   make STRAIGHTCAL
 //   ./straight_cal.exe [repeats] [max_cm] [-n] [-p power,power,...]
 //   ./straight_cal.exe -spin <deg> [power]    turn on the spot, both wheels (+ left; 120 at most)
-//   ./straight_cal.exe -look <pan> <tilt>    only turn the head (tilt 129 at most) and read the
+//   ./straight_cal.exe -look <pan> <tilt>    only turn the head (90 90: ahead, level) and read the
 //                                            ultrasonic sensor (to look at the floor with the camera)
 //        repeats default 2; max_cm (each run) default 60; -n: do not write wheel_cal.txt;
 //        -p: only these powers (they update the nearest table entries)
@@ -317,7 +317,7 @@ int main(int argc, char** argv)
         CameraHead head;
         if (!head.open()) { fprintf(stderr, "cannot reach the head's servos (I2C)\n"); return 1; }
         double tilt = atof(argv[3]);
-        if (tilt > 129) tilt = 129;   // as RCBot3's CAMERA_TILT_DOWN_MAX: the lowest the head may look
+        if (tilt > LOOK_DOWN_MAX) tilt = LOOK_DOWN_MAX;   // the lowest the head may look (motor/head_config.h)
         head.move(atof(argv[2]), tilt);
         if (wiringPiSetupGpio() != -1) {   // and what the ultrasonic sensor reads that way
             sonar_setup();

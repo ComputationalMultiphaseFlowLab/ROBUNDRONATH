@@ -50,7 +50,7 @@
 //                    balance as GOPI::wheel_balance (+n: the left wheel n x 5 PWM more than the
 //                    right, -n: the right more; up to 40);
 //                    pan/tilt servo angles 0-180 (pan: larger = ROBU's left; tilt: larger = down,
-//                    held at CAMERA_TILT_DOWN_MAX or less);
+//                    90 ahead and level; held within motor/head_config.h's limits);
 //                    quit 1 = stop and exit RCBot3; camera 1 = stream video to the remote;
 //                    auto: ignored (obstacle avoidance runs on the remote: ROBU3B)
 //   remote -> ROBU   "ROBU3B <seq> <goal> <dir> <speed> <balance> <pan> <limit_edges> <coast_ms> <stop_cm>"
@@ -165,8 +165,7 @@ static const double CAMERA_DEG_PER_S = 300;   // ... and at most this fast
 // snap (the remote's Follow Mickey, ROBU3's snap field): the head goes nearly straight to each angle,
 // the remote's angles being steady (28 a second, already smoothed there) and quickness what counts
 static const double CAMERA_SNAP_S = 0.02, CAMERA_SNAP_DEG_PER_S = 500;
-static const int CAMERA_TILT_DOWN_MAX = 129;  // lowest the camera may look (larger tilt = down; 90 level),
-                                              // measured 2026-12-25; whatever the remote sends
+// (the camera's level position and limits, whatever the remote sends: motor/head_config.h)
 // obstacle avoidance runs on the remote's computer (rc_remote3, avoider.h); ROBU carries out its
 // motion steps (ROBU3B): the head moves straight to its angle at this speed meanwhile
 static const double BRAIN_HEAD_DEG_PER_S = 400;
@@ -338,6 +337,7 @@ public:
 	bool set(int channel, double angle)
 	{
 		if (fd < 0) return false;
+		angle = channel == PAN ? servo_pan(angle) : servo_tilt(angle);   // (head_config.h)
 		int min_us = channel == PAN ? 600 : 750, max_us = channel == PAN ? 2500 : 2250;
 		int min_duty = (int)(min_us * frequency / 1e6 * 0xffff);
 		int duty_range = (int)(max_us * frequency / 1e6 * 0xffff - min_duty);
@@ -622,8 +622,8 @@ int main(int argc, char** argv)
 				brain_dir = (d >= 0 && d <= 4) ? d : 0;
 				brain_speed = sp < 0 ? 0 : sp > WHEEL_MAX_SPEED ? WHEEL_MAX_SPEED : sp;
 				brain_balance = bal < -BRAIN_MAX_BALANCE ? -BRAIN_MAX_BALANCE : bal > BRAIN_MAX_BALANCE ? BRAIN_MAX_BALANCE : bal;
-				brain_pan = bp < 0 ? 0 : bp > 180 ? 180 : bp;
-				brain_tilt = got >= 11 ? (bt < 0 ? 0 : bt > CAMERA_TILT_DOWN_MAX ? CAMERA_TILT_DOWN_MAX : bt) : 90;
+				brain_pan = look_pan(bp);
+				brain_tilt = got >= 11 ? look_tilt(bt) : 90;
 				brain_lock = got >= 12 && (blk & 1);
 				brain_loose = got >= 12 && (blk & 2);
 				brain_limit = lim;
@@ -680,8 +680,8 @@ int main(int argc, char** argv)
 				remote_lock = lk == 1;
 				cout << "Straight lock " << (remote_lock ? "on" : "off") << endl;
 			}
-			remote_pan = p < 0 ? 0 : p > 180 ? 180 : p;
-			remote_tilt = t < 0 ? 0 : t > CAMERA_TILT_DOWN_MAX ? CAMERA_TILT_DOWN_MAX : t;
+			remote_pan = look_pan(p);
+			remote_tilt = look_tilt(t);
 		}
 
 		// obstacle avoidance's step: ROBU ends it itself on its edge limit (a turn, less the coasting

@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include "gpio_pin.h"
+#include "head_config.h"
 #include <Python.h>
 using namespace std;
 
@@ -25,8 +26,8 @@ static const int WHEEL_MAX_SPEED = 500;   // the most power RCBot3 drives at (20
 
 // Camera pan/tilt servos on the Adafruit PCA9685 board (I2C address 0x40), written
 // directly over I2C: channel 14 pan (600-2500 us), channel 15 tilt (750-2250 us), with
-// Adafruit ServoKit's angle math, so angles mean exactly what they meant through
-// servo.py. A write takes about 1 ms (I2C at 100 kHz) instead of about 10 ms through
+// Adafruit ServoKit's angle math. The angles given: 90 straight ahead and level; head_config.h
+// says what the servos' are there, and their limits. A write takes about 1 ms (I2C at 100 kHz) instead of about 10 ms through
 // servo.py, and no Python interpreter is needed.
 class CameraHead
 {

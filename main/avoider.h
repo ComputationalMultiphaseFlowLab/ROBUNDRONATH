@@ -5,6 +5,7 @@
 // so settling and ping times stay exact whatever the Wi-Fi does.
 #ifndef AVOIDER_H
 #define AVOIDER_H
+#include "../motor/head_config.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
@@ -260,6 +261,9 @@ private:
     enum State { OFF, REST, SCAN, TURN, DRIVE, BACKUP };
     enum Next { N_SCAN, N_DRIVE, N_TURNED, N_BACKED };
     static const int SCAN_N = 180 / AUTO_SCAN_STEP + 1;
+    // the scan's first and last angle the head can reach (head_config.h; all of them with 0-180)
+    static const int SCAN_FIRST = LOOK_RIGHT_MIN <= 0 ? 0 : (LOOK_RIGHT_MIN + AUTO_SCAN_STEP - 1) / AUTO_SCAN_STEP;
+    static const int SCAN_LAST = LOOK_LEFT_MAX >= 180 ? SCAN_N - 1 : LOOK_LEFT_MAX / AUTO_SCAN_STEP;
     State st = OFF;
     Next next = N_SCAN;
     unsigned since = 0;
@@ -410,7 +414,7 @@ private:
             for (int i = 0; i < SCAN_N; i++) profile[i] = AUTO_FAR_CM;   // not looked at: not in the way
             for (int i = SCAN_N / 2 - 2; i <= SCAN_N / 2 + 2; i++) scan_list[scan_count++] = i;
         } else {
-            for (int i = 0; i < SCAN_N; i++) scan_list[scan_count++] = i;
+            for (int i = SCAN_FIRST; i <= SCAN_LAST; i++) scan_list[scan_count++] = i;
         }
         if (!scan_up) std::reverse(scan_list, scan_list + scan_count);
         scan_i = 0;
@@ -497,7 +501,12 @@ private:
         if (!arrived) { arrived = now ? now : 1; have_reading = false; }
         if (!have_reading) {
             if (!fresh || cm == -1 || (int)(ping_t - arrived) < AUTO_HEAD_SETTLE_MS) return;
-            profile[a / AUTO_SCAN_STEP] = cm > AUTO_FAR_CM ? AUTO_FAR_CM : cm;
+            int at = a / AUTO_SCAN_STEP;
+            profile[at] = cm > AUTO_FAR_CM ? AUTO_FAR_CM : cm;
+            if (!checking) {   // angles out of the head's reach: taken as the nearest one it can
+                if (at == SCAN_FIRST) for (int j = 0; j < SCAN_FIRST; j++) profile[j] = profile[at];
+                if (at == SCAN_LAST) for (int j = SCAN_LAST + 1; j < SCAN_N; j++) profile[j] = profile[at];
+            }
             have_reading = true;
         }
         // hold the head for a camera view from here (it needs the head still: VISION_STILL_MS)
@@ -685,7 +694,7 @@ private:
             speed = AUTO_MIN_POWER;
             speed_f = AUTO_MIN_POWER;
             if (!head_free(now)) return;
-            int a = 90 + probe * AUTO_PROBE_DEG;
+            int a = look_pan(90 + probe * AUTO_PROBE_DEG);
             pan = a;
             if (fabs(head - a) > 1) return;
             if (!arrived) arrived = now ? now : 1;
@@ -710,7 +719,7 @@ private:
         }
         if (glance) {
             if (!head_free(now)) return;
-            int a = 90 + glance * AUTO_GLANCE_DEG;
+            int a = look_pan(90 + glance * AUTO_GLANCE_DEG);
             pan = a;
             if (fabs(head - a) > 1) return;
             if (!arrived) arrived = now ? now : 1;

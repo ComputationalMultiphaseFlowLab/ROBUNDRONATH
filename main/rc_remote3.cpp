@@ -10,7 +10,10 @@
 //
 // At start the remote asks "Connect with ROBU? (y/n)". On y it starts RCBot3.exe on ROBU
 // over ssh (root@host, passwordless, in /root/AutoBot18; built first if needed) and waits
-// until it is listening. If RCBot3 is already running it just connects. It refuses while
+// until it is listening. Before that it asks "Update ROBU's code and rebuild its programs? (y/n)":
+// on y the Mac's code is copied to ROBU and RCBot3 and client (the camera) are built there again, if
+// their sources changed (after any change to motor/head_config.h: make REMOTE here, then y).
+// If RCBot3 is already running it just connects. It refuses while
 // RCBot2, CRAZYBot or GETBALL is running there (they would fight over the motors).
 // If it cannot connect, it does not exit but asks (one key, no Enter needed):
 //   y (gamepad Y) try again,  b (gamepad B) type a new address for ROBU,  n (gamepad X) exit
@@ -24,7 +27,7 @@
 //   q                  reset wheel balance
 //   x                  the panel, in three steps: the essentials (status, who drives, the four
 //                      modes, the drive pad, the telemetry), then also the system panel (ROBU's Pi:
-//                      CPU, RAM, temperature, power, the link, the sensors), then hidden (the video
+//                      CPU, RAM, temperature, power, the link, the sensors; the head's angles and limits), then hidden (the video
 //                      alone; with the camera off the essentials stay)
 //   h                  help: every key and gamepad binding (or click the Help button);
 //                      h, Esc or a click closes it
@@ -240,9 +243,21 @@ int main(int argc, char** argv) {
         printf("Not connecting.\n");
         return 0;
     }
+    int update = ask_yes_no("Update ROBU's code and rebuild its programs?", false, pad);   // (robu_link.h)
+    if (update < 0) { printf("Remote closed.\n"); return 0; }
     bool own_rcbot3 = false;   // true: this remote started RCBot3, so it also stops it
     int sock = -1;
     for (;;) {   // connect; on failure ask: try again, new address, or exit
+        if (update) {
+            web.state(Json().str("phase", "wait").str("text", "Updating ROBU's code and programs...").text());
+            int u = update_robu(exe_dir(), host_name);
+            if (u == UPDATE_NO_ROBU) {
+                if (!ask_after_failure(pad, host_name)) return 1;
+                continue;   // (and the update tried again)
+            }
+            update = 0;
+            if (u == UPDATE_FAILED && ask_yes_no("Not all of ROBU's programs could be built. Connect anyway?", false, pad) != 1) return 1;
+        }
         web.state(Json().str("phase", "wait").str("text", "Connecting to ROBU...").text());
         sock = open_socket(host_name.c_str(), port);
         if (sock >= 0 && start_rcbot3(host_name.c_str(), port, own_rcbot3)) break;
@@ -288,7 +303,7 @@ int main(int argc, char** argv) {
     // hidden only beside the video: with the camera off the essentials stay (nothing else to show)
     auto panel_shown = [&] { return panel_mode > 0 || !show_video; };
     auto panel_h = [&] {
-        return WHEELS_Y + (show_video ? 0 : WHEELS_H) + (panel_mode == 2 ? STATS_H : 0);
+        return WHEELS_Y + (show_video ? 0 : WHEELS_H) + (panel_mode == 2 ? STATS_H + HEAD_H : 0);
     };
     auto layout = [&] {
         ox = show_video ? vid_w : 0;
@@ -679,7 +694,7 @@ int main(int argc, char** argv) {
     Uint32 cam_window = 0;
     uint64_t skipped_before = 0;
     // text and bars, drawn with OpenCV, redrawn only when they change (see CachedTexture)
-    CachedTexture hud_t, stats_t, help_t, wheels_t, panel_t, info_t, waiting_t;
+    CachedTexture hud_t, stats_t, head_t, help_t, wheels_t, panel_t, info_t, waiting_t;
     std::vector<Detection> video_found;       // the shown frame's detections, in frame pixels
     cv::Rect zoom_shown;                      // Follow Mickey's magnified look at it (empty: none)
     FloorResult floor_res;                    // the shown frame's floor boundary
@@ -934,10 +949,10 @@ int main(int argc, char** argv) {
                 voice_ipad = ipad;
             }
         } else if (c.compare(0, 5, "look ") == 0) {
-            if (c == "look left") pan = std::min(180.0, pan + VOICE_PAN_DEG);   // larger pan = ROBU's left
-            if (c == "look right") pan = std::max(0.0, pan - VOICE_PAN_DEG);
-            if (c == "look up") tilt = std::max(0.0, tilt - VOICE_TILT_DEG);
-            if (c == "look down") tilt = std::min(CAMERA_TILT_DOWN_MAX, tilt + VOICE_TILT_DEG);
+            if (c == "look left") pan = look_pan(pan + VOICE_PAN_DEG);   // larger pan = ROBU's left
+            if (c == "look right") pan = look_pan(pan - VOICE_PAN_DEG);
+            if (c == "look up") tilt = look_tilt(tilt - VOICE_TILT_DEG);
+            if (c == "look down") tilt = look_tilt(tilt + VOICE_TILT_DEG);
             follow.manual(t);
         } else web_command(c, ipad ? "iPad" : "voice");
         printf("Voice%s: %s%s%s\n", ipad ? " (iPad)" : "", c.c_str(), no ? ": not done, " : "", no ? no : "");
@@ -1183,8 +1198,8 @@ int main(int argc, char** argv) {
         if (keys[SDL_SCANCODE_I] || keys[SDL_SCANCODE_K] || keys[SDL_SCANCODE_J] || keys[SDL_SCANCODE_L] ||
             stick_push(lx) > 0 || stick_push(ly) > 0)
             follow.manual(now);
-        pan = std::min(180.0, std::max(0.0, pan));
-        tilt = std::min(CAMERA_TILT_DOWN_MAX, std::max(0.0, tilt));
+        pan = look_pan(pan);
+        tilt = look_tilt(tilt);
         int ipan = (int)lround(pan), itilt = (int)lround(tilt);
 
         // restart or shutdown in progress, or ROBU shut down: send nothing (RCBot3 is gone)
@@ -1511,7 +1526,7 @@ int main(int argc, char** argv) {
                             follow.body(now, h);
                         }
                         follow.general(video_found, now);   // the general model's teddy bears (VERIFY) and persons (CARRIER)
-                        double tilt_max = CAMERA_TILT_DOWN_MAX;
+                        double tilt_max = LOOK_DOWN_MAX;
                         if (seek_req) {   // driving after the doll: the head not so low that the sonar hears the floor
                             std::lock_guard<std::mutex> lock(av_mutex);
                             tilt_max = seeker.follow_tilt_max(tilt_max);
@@ -1858,6 +1873,7 @@ int main(int argc, char** argv) {
                  link ? (int)robu_dist : -2, robu_dir, robu_left, robu_right, ipan, itilt,
                  (int)camera, robu_cam, pad.gc != nullptr, (int)show_video,
                  link ? (int)lround(wheel_left * 10) : -9, link ? (int)lround(wheel_right * 10) : -9);
+        if (panel_mode == 2) snprintf(shown_now + strlen(shown_now), sizeof(shown_now) - strlen(shown_now), " h%d %d", robu_pan, robu_tilt);
         snprintf(shown_now + strlen(shown_now), sizeof(shown_now) - strlen(shown_now), " a%d%d m%d%d k%d%d%d f%d%d",
                  robu_auto, (int)auto_req, (int)seek_code, (int)seek_req, (int)wheel_lock, robu_lock, (int)lround(robu_lock_edges),
                  (int)follow.on, (int)floor_on);
@@ -2245,6 +2261,14 @@ int main(int argc, char** argv) {
                 stats_t.upload(ren);
             }
             stats_t.draw(ren, ox, WHEELS_Y + (show_video ? 0 : WHEELS_H), PANEL_W, STATS_H);
+            bool head_known = link && robu_pan >= 0;
+            snprintf(sk, sizeof(sk), "%s%d %d %d", kk, (int)head_known, robu_pan, robu_tilt);
+            if (head_t.stale(sk)) {
+                head_t.c.reset(PANEL_W, HEAD_H, k, BG, false);
+                draw_head(head_t.c, head_known, robu_pan, robu_tilt);
+                head_t.upload(ren);
+            }
+            head_t.draw(ren, ox, WHEELS_Y + (show_video ? 0 : WHEELS_H) + STATS_H, PANEL_W, HEAD_H);
         }
         if (help_shown) {   // over everything; drawn again only when the window changes
             char hk[48];
@@ -2282,7 +2306,7 @@ int main(int argc, char** argv) {
     if (tex) SDL_DestroyTexture(tex);
     if (map_tex) SDL_DestroyTexture(map_tex);
     if (web_tex) SDL_DestroyTexture(web_tex);
-    for (CachedTexture* t : {&hud_t, &stats_t, &help_t, &wheels_t, &panel_t, &info_t, &waiting_t})
+    for (CachedTexture* t : {&hud_t, &stats_t, &head_t, &help_t, &wheels_t, &panel_t, &info_t, &waiting_t})
         t->destroy();
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
