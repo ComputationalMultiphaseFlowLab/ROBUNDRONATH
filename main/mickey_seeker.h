@@ -271,6 +271,11 @@ static const unsigned SEEK_GLANCE_MAX_MS = 1200; // no answer in this: round it
 // first (ride 20261228_151530: 7 DETOURs for map walls, the sonar clear in 5)
 static bool           SEEK_GLANCE_FIRST = true;
 static const unsigned SEEK_GLANCE_SEEN_MS = 1500;
+// looked at so many times from one spot and nothing there: on after Mickey, slowly (the sonar ahead still stops it),
+// whatever the map says (ride 20261230_144156: right, left, right... for 44 s)
+static int            SEEK_GLANCE_ROUNDS = 2;    // (0: look again, for ever; not const: seek_sim)
+static const double   SEEK_GLANCE_SPOT_CM = 30;
+static const unsigned SEEK_GLANCE_SPOT_MS = 20000;   // since the last look
 // the body turning to the doll found with the head turned: the doll out of the picture meanwhile is not lost until this
 // long after the turn
 static bool           SEEK_TURN_GRACE = true;
@@ -501,6 +506,7 @@ public:
         hint_n_ = 0;
         map_.clear();
         x_ = y_ = 0;
+        glance_rounds_ = 0;
         plan_ = ExploreMap::Plan();
         crumbs_.clear();
         escaped_at_ = 0;
@@ -968,6 +974,13 @@ private:
     int glance_ = 0, glance_n_ = 0;   // looking at a wall on the map: the lanes still to look at (lanes_blocked), readings
     unsigned glance_at_ = 0;
     double glance_cm_ = 0, glance_reach_ = 0;
+    int glance_rounds_ = 0;                  // looks from one spot that found nothing; the spot, the last one's time
+    double glance_x_ = 0, glance_y_ = 0;
+    unsigned glance_t_ = 0;
+    bool glance_past_ = false;               // driving on past them (said)
+    bool glanced_here(unsigned now) const {
+        return glance_rounds_ > 0 && now - glance_t_ < SEEK_GLANCE_SPOT_MS && hypot(x_ - glance_x_, y_ - glance_y_) < SEEK_GLANCE_SPOT_CM;
+    }
     double pending_tilt_ = 90;   // this telemetry's reading is fresh and from a head about level (not the floor)
     double head_tilt() const { return head_mine_ ? sent_tilt_ : v_.head_tilt; }
     unsigned pursue_t_ = 0, stall_at_ = 0, pursue_detour_end_ = 0, pursue_detour_end2_ = 0, ahead_clear_t_ = 0, ahead_t_ = 0;   // (ahead_t_: ahead_cm_ read, the head level)
@@ -1025,6 +1038,7 @@ private:
             double ds = sl * AUTO_MM_PER_EDGE * (dl + dr) / 2.0 / 10, a = mid * M_PI / 180;
             x_ += ds * cos(a);
             y_ += ds * sin(a);
+            if (st_ != OFF && map_.slide(x_, y_, &plan_)) say("near the map's edge: the map moved along\n");
             if (st_ != OFF) map_.visit(x_, y_);
         }
         if (dl || dr) last_edge_ = now;
@@ -1299,7 +1313,7 @@ private:
         glance_at_ = now;
         if (glance_cm_ < SEEK_GLANCE_CLEAR_CM) {
             say("a wall on the %s, looked at (%.0f cm): going round it\n", l ? "left" : "right", glance_cm_);
-            glance_ = 0;
+            glance_ = glance_rounds_ = 0;
             detour_pursuit_ = true;
             rest(N_DETOUR, now);
             return;
@@ -1308,7 +1322,14 @@ private:
         map_.clear_lane(l, x_, y_, heading_, glance_reach_);
         if (SEEK_GLANCE_FIRST) obs_clear(l);
         glance_ &= ~(1 << l);
-        if (!glance_) { head_straight(v_.head_tilt); settle_t_ = now; }   // a fresh view of Mickey, then on
+        if (!glance_) {   // a fresh view of Mickey, then on
+            head_straight(v_.head_tilt);
+            settle_t_ = now;
+            if (!glanced_here(now)) { glance_rounds_ = 0; glance_x_ = x_; glance_y_ = y_; }
+            glance_rounds_++;
+            glance_t_ = now;
+            glance_past_ = false;
+        }
     }
     unsigned spin_end_ = 0, level_at_ = 0;   // PURSUE's last spin over; the last level look while driving begun
     void begin_spin(unsigned now) {   // PURSUE: ROBU spins turn_deg_ on the spot
@@ -1552,7 +1573,11 @@ private:
         else if (lanes) {
             // (Mickey, or the person: tracked and seen just now)
             bool in_view = pursue_carrier_ ? v_.carrier : last_seen_ && now - last_seen_ < SEEK_GLANCE_SEEN_MS;
-            if (SEEK_PURSUE_GLANCE && sonar_clear && (lanes & 5) &&
+            bool past = SEEK_GLANCE_ROUNDS && in_view && sonar_clear && glance_rounds_ >= SEEK_GLANCE_ROUNDS && glanced_here(now);
+            if (past) {
+                if (!glance_past_) say("looked %d times from here, nothing there: on after Mickey, slowly\n", glance_rounds_);
+                glance_past_ = slow = true;
+            } else if (SEEK_PURSUE_GLANCE && sonar_clear && (lanes & 5) &&
                 ((SEEK_GLANCE_FIRST && in_view) ||
                  (!real_near && !obs_lanes(std::min(SEEK_OBS_AHEAD_CM, d < 0 ? 1e9 : d - SEEK_PURSUE_NEAR_CLEAR_CM), now)))) {
                 stop_drive(now);
@@ -1561,7 +1586,7 @@ private:
                 glance_at_ = now;
                 glance_n_ = 0;
                 return;
-            }
+            } else {
             say("a wall on the floor map just ahead (Mickey %.0f cm): going round it\n", d);
             // why, for the ride's record: needless ones on open floor (ride 20261228_082455: four, the sonar clear)
             std::string why = check ? map_.lanes_why(x_, y_, heading_, reach, SEEK_PURSUE_MAP_RECENT_MS) : "";
@@ -1572,6 +1597,7 @@ private:
             detour_pursuit_ = true;
             rest(N_DETOUR, now);
             return;
+            }
         }
         // no stop-start faster than SEEK_PURSUE_MOTION_MS (each new step ramps the motors up from the lowest power)
         if (!go_on && now - motion_at_ >= SEEK_PURSUE_MOTION_MS) { stop_drive(now); return; }
@@ -1802,7 +1828,7 @@ private:
         ExploreMap::Plan p;
         if (plan_.ok) {   // the last goal: reached or looked at by now; if still not seen, not again soon
             int gi, gj;
-            bool have = ExploreMap::cell(plan_.gx, plan_.gy, gi, gj);
+            bool have = map_.cell(plan_.gx, plan_.gy, gi, gj);
             double gd = hypot(plan_.gx - x_, plan_.gy - y_);
             if (SEEK_GOAL_COMMIT && have && !plan_.look_only && !leg_bumped_ && gd >= SEEK_GOAL_NEAR_CM &&
                 goal_legs_ + 1 < SEEK_GOAL_LEGS && !map_.is_seen(gi, gj, now) && !escaped_at_recent(now)) {

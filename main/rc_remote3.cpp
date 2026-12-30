@@ -46,7 +46,7 @@
 //                      ~10 ms of driving) also go to ~/ROBU_runs/rides/wheels_<date_time>.csv
 //                      (wheel_log.h), to learn how to drive straight (wheel_learn.py)
 //   f                  floor camera on / off: where the floor ends in each frame (floor_vision.h),
-//                      learnt against the ultrasonic sensor; once calibrated its distances go to
+//                      calibrated (floor_cam.txt; not learnt while driving now) its distances go to
 //                      ROBU for obstacle avoidance (calibration kept in floor_cam.txt)
 //   t                  voice control on / off (off at start, unless ROBU_VOICE=1): this Mac's microphone, understood on this
 //                      Mac (voice_listen.exe): no sound is sent anywhere or saved. "stop" (or "halt") at any
@@ -364,8 +364,8 @@ int main(int argc, char** argv) {
     };
 
     // floor camera (floor_vision.h): where the floor ends in each frame, drawn over the video and,
-    // once calibrated, used by obstacle avoidance (avoider.h, here). The calibration is learnt
-    // here from the ultrasonic distance and kept in floor_cam.txt beside rc_remote3.exe.
+    // once calibrated, used by obstacle avoidance (avoider.h, here). The calibration: floor_cam.txt beside
+    // rc_remote3.exe, only read (measured with a box, 30 Dec 2026; learning it while driving is commented out below).
     FloorVision floorv;
     FloorCal floor_cal;
     FloorCalibrator floor_calib(dir + "/floor_cam.txt");
@@ -373,7 +373,7 @@ int main(int argc, char** argv) {
     double floor_sonar = -1;   // what the floor camera was told for the last frame (for the ride log)
     int floor_objects = 0;
     if (floor_calib.load(floor_cal)) printf("Floor camera %s\n", floor_calib.status(floor_cal).c_str());
-    else printf("Floor camera: not calibrated yet; it learns from ROBU's ultrasonic sensor while the camera is on\n");
+    else printf("Floor camera: not calibrated (no floor_cam.txt here): its distances are not used\n");
     auto toggle_floor = [&] {
         floor_on = !floor_on;
         ride.event(SDL_GetTicks(), "floor camera %s", floor_on ? "on" : "off");
@@ -704,8 +704,8 @@ int main(int argc, char** argv) {
     int guard_level = 0;                      // 0 none, 1 near (yellow), 2 close (red)
     bool guard_slow = false, guard_stop = false;
     Uint32 guard_close_since = 0;
-    Uint32 floor_sample_at = 0;
-    double floor_sample_d = -1;               // the ultrasonic distance of the last calibration sample
+    // Uint32 floor_sample_at = 0;            // (FLOOR CALIBRATION ON THE FLY, below)
+    // double floor_sample_d = -1;               // the ultrasonic distance of the last calibration sample
     int robu_pan = -1, robu_tilt = -1;        // where ROBU's head is (-1: older RCBot3)
     unsigned robu_still = 0;                  // ... and how long it has been there (ms)
     Uint32 robu_still_at = 0;                 // when that was reported
@@ -1689,7 +1689,7 @@ int main(int argc, char** argv) {
                 std::string fs = follow.status(now, camera, !seek_req && (auto_req || robu_auto));
                 if (!fs.empty()) video_info += "    " + fs;
                 upload(frame);
-                // floor camera: where the floor ends; learn the calibration; send the distances
+                // floor camera: where the floor ends; send the distances
                 floor_res = FloorResult();
                 if (floor_on) {
                     bool telemetry_fresh = link && robu_pan >= 0 && now - robu_still_at < 300;
@@ -1710,30 +1710,32 @@ int main(int argc, char** argv) {
                     floor_res = floorv.analyse(frame, floor_cal, hints);
                     floor_sonar = hints.sonar_cm;
                     floor_objects = (int)hints.objects.size();
-                    // calibration: ROBU and its head still, something 25-200 cm ahead
-                    bool stopped = robu_dir == 0 && wheel_left <= 1 && wheel_right <= 1;
-                    if (ahead && still >= 500 && stopped && robu_dist >= 25 && robu_dist <= 200 &&
-                        now - floor_sample_at >= 400 &&
-                        (std::fabs(robu_dist - floor_sample_d) >= 3 || now - floor_sample_at >= 3000)) {
-                        double row = floor_row_ahead(floor_res, floor_cal);
-                        if (row > 0) {
-                            floor_sample_at = now;
-                            floor_sample_d = robu_dist;
-                            ride.event(now, "floor calibration sample: row %.1f at %.0f cm", row, robu_dist);
-                            bool was_ok = floor_cal.ok();
-                            if (floor_calib.add(row, robu_dist, floor_cal)) {
-                                printf("Floor camera %s%s\n", floor_calib.status(floor_cal).c_str(),
-                                       was_ok ? "" : ": sending its distances to ROBU");
-                                fflush(stdout);
-                            }
-                        }
-                    }
-                    // the camera still learning: obstacle avoidance holds the head ahead at each stop
-                    // for it (the samples above), so it is soon calibrated and seeing for the avoider
-                    {
-                        std::lock_guard<std::mutex> lock(av_mutex);
-                        avoider.camera_learning(robu_clock + (now - robu_clock_at), !floor_cal.ok());
-                    }
+                    // FLOOR CALIBRATION ON THE FLY: commented out 30 Dec 2026, it replaced the box calibration in
+                    // floor_cam.txt with worse samples (to do: deal with it later)
+                    // // calibration: ROBU and its head still, something 25-200 cm ahead
+                    // bool stopped = robu_dir == 0 && wheel_left <= 1 && wheel_right <= 1;
+                    // if (ahead && still >= 500 && stopped && robu_dist >= 25 && robu_dist <= 200 &&
+                    //     now - floor_sample_at >= 400 &&
+                    //     (std::fabs(robu_dist - floor_sample_d) >= 3 || now - floor_sample_at >= 3000)) {
+                    //     double row = floor_row_ahead(floor_res, floor_cal);
+                    //     if (row > 0) {
+                    //         floor_sample_at = now;
+                    //         floor_sample_d = robu_dist;
+                    //         ride.event(now, "floor calibration sample: row %.1f at %.0f cm", row, robu_dist);
+                    //         bool was_ok = floor_cal.ok();
+                    //         if (floor_calib.add(row, robu_dist, floor_cal)) {
+                    //             printf("Floor camera %s%s\n", floor_calib.status(floor_cal).c_str(),
+                    //                    was_ok ? "" : ": sending its distances to ROBU");
+                    //             fflush(stdout);
+                    //         }
+                    //     }
+                    // }
+                    // // the camera still learning: obstacle avoidance holds the head ahead at each stop
+                    // // for it (the samples above), so it is soon calibrated and seeing for the avoider
+                    // {
+                    //     std::lock_guard<std::mutex> lock(av_mutex);
+                    //     avoider.camera_learning(robu_clock + (now - robu_clock_at), !floor_cal.ok());
+                    // }
                     // to obstacle avoidance (here): only from a head held still and level, ROBU not
                     // turning or backing up (the frame is about 0.2 s old when it is analysed)
                     // (and to Find Mickey: its floor map, and its straight legs stop short of what it shows)
@@ -1771,7 +1773,7 @@ int main(int argc, char** argv) {
                     if (!floor_res.valid)
                         snprintf(ft, sizeof(ft), "    floor: not seen yet (needs room ahead)");
                     else if (!floor_cal.ok())
-                        snprintf(ft, sizeof(ft), "    floor: calibrating (%d samples)", floor_calib.count());
+                        snprintf(ft, sizeof(ft), "    floor: not calibrated");
                     else if (nearest > 0)
                         snprintf(ft, sizeof(ft), "    floor: nearest %.0f cm", nearest);
                     else

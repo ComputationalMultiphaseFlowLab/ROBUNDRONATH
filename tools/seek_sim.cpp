@@ -739,6 +739,8 @@ int main(int argc, char** argv) {
     if (getenv("SIM_SLANT")) SLANT = atoi(getenv("SIM_SLANT")) != 0;
     if (getenv("SIM_FLOOR_DIST")) SEEK_FLOOR_DIST = atoi(getenv("SIM_FLOOR_DIST")) != 0;
     if (getenv("SIM_SONAR_PAST")) SEEK_SONAR_PAST = atoi(getenv("SIM_SONAR_PAST")) != 0;
+    if (getenv("SIM_SLIDE")) MAP_SLIDE = atoi(getenv("SIM_SLIDE")) != 0;
+    if (getenv("SIM_GLANCE_ROUNDS")) SEEK_GLANCE_ROUNDS = atoi(getenv("SIM_GLANCE_ROUNDS"));
     if (getenv("SIM_HOLD_MS")) HOLD_MS = atoi(getenv("SIM_HOLD_MS"));
     if (getenv("SIM_LIFT_MS")) LIFT_MS = atoi(getenv("SIM_LIFT_MS"));
     if (getenv("SIM_CARRY_V")) CARRY_V = atof(getenv("SIM_CARRY_V"));
@@ -845,6 +847,13 @@ int main(int argc, char** argv) {
                 follow.toggle(mnow);   // Follow Mickey on (Find Mickey uses it)
                 seeker.start(mnow, t.ms);
                 f_x0 = robu.x; f_y0 = robu.y; f_rot = robu.th * 180 / M_PI - seeker.heading_;
+                if (getenv("SIM_START_XY")) {   // the seeker already this far (cm, x and y) from its map's middle
+                    double r = f_rot * M_PI / 180, d = atof(getenv("SIM_START_XY"));
+                    seeker.x_ = seeker.y_ = d;
+                    seeker.map_.slide(d, d);
+                    f_x0 -= d * cos(r) - d * sin(r);
+                    f_y0 -= d * sin(r) + d * cos(r);
+                }
             }
             if (t.dir >= 2) body_moved_mac = mnow;
             bool f = t.pings != mac_pings; mac_pings = t.pings;
@@ -1079,7 +1088,8 @@ int main(int argc, char** argv) {
                 for (int k = 0; k < MAP_N * MAP_N; k++) {
                     int b = (fm.seen[k] && mn - fm.seen[k] < MAP_SEEN_KEEP_MS ? 1 : 0) | (fm.occ[k] >= MAP_OCC_BLOCKED ? 2 : 0) |
                             (fm.occ[k] < 0 ? 4 : 0) | (fm.visited[k] ? 8 : 0);
-                    if (b) f.cells.push_back(k * 16 + b);
+                    int ki = k % MAP_N + fm.oi_, kj = k / MAP_N + fm.oj_;   // (the map may have moved along)
+                    if (b && ki >= 0 && kj >= 0 && ki < MAP_N && kj < MAP_N) f.cells.push_back((kj * MAP_N + ki) * 16 + b);
                 }
                 fsnaps.push_back(f);
             }

@@ -25,8 +25,12 @@
 #include <string>
 #include <vector>
 
-static const int      MAP_N          = 128;     // cells a side (25.6 m), Find Mickey's start in the middle
+static const int      MAP_N          = 128;     // cells a side (25.6 m), Find Mickey's start in the middle at first
 static const double   MAP_CELL_CM    = 20;
+// ROBU this near the map's edge: the map moves along, ROBU in its middle again (what is then over 12.8 m behind is
+// forgotten). Ride 20261230_144156: ROBU at the edge, 12.8 m from its start, took it for a wall, 44 s, Mickey in view
+static bool           MAP_SLIDE      = true;    // (false: as before, the edge a wall; not const: seek_sim)
+static const double   MAP_SLIDE_CM   = 500;
 static const int      MAP_OCC_FREE   = -1;      // a sonar ray through a cell
 static const int      MAP_OCC_HIT    = 4;       // an echo from it
 static const int      MAP_OCC_MIN    = -20, MAP_OCC_MAX = 12;   // (a low top: a doorway filled by doorpost echoes clears)
@@ -81,8 +85,11 @@ struct ExploreMap {
     uint32_t hit[MAP_N * MAP_N];     // when something (the sonar's echo, the floor camera) last put a wall in the cell
     uint8_t by[MAP_N * MAP_N];       // ... and what: 1 the sonar's echo, 2 the side of its cone, 3 the floor camera
 
+    int oi_ = 0, oj_ = 0;            // how many cells the map has moved along (slide)
+
     ExploreMap() { clear(); }
     void clear() {
+        oi_ = oj_ = 0;
         memset(occ, 0, sizeof(occ));
         memset(heard, 0, sizeof(heard));
         now_ = 1;
@@ -115,13 +122,13 @@ struct ExploreMap {
         return t && now - t < MAP_RETRY_MS;
     }
     // the cell at x, y (cm); false off the map
-    static bool cell(double x, double y, int& i, int& j) {
-        i = (int)floor(x / MAP_CELL_CM) + MAP_N / 2;
-        j = (int)floor(y / MAP_CELL_CM) + MAP_N / 2;
+    bool cell(double x, double y, int& i, int& j) const {
+        i = (int)floor(x / MAP_CELL_CM) + MAP_N / 2 - oi_;
+        j = (int)floor(y / MAP_CELL_CM) + MAP_N / 2 - oj_;
         return i >= 0 && j >= 0 && i < MAP_N && j < MAP_N;
     }
-    static double cx(int i) { return (i - MAP_N / 2 + 0.5) * MAP_CELL_CM; }
-    static double cy(int j) { return (j - MAP_N / 2 + 0.5) * MAP_CELL_CM; }
+    double cx(int i) const { return (i - MAP_N / 2 + oi_ + 0.5) * MAP_CELL_CM; }
+    double cy(int j) const { return (j - MAP_N / 2 + oj_ + 0.5) * MAP_CELL_CM; }
     static int at(int i, int j) { return j * MAP_N + i; }
     // what the sonar says of cell k now: nothing once it is MAP_OCC_KEEP_MS old
     int o(int k) const { return heard[k] && now_ - heard[k] < MAP_OCC_KEEP_MS ? occ[k] : 0; }
@@ -239,7 +246,7 @@ struct ExploreMap {
         for (double side = -MAP_BUMP_HALF_CM; side <= MAP_BUMP_HALF_CM + 0.1; side += MAP_BUMP_HALF_CM, bit <<= 1)
             for (double r = 12; r <= cm; r += MAP_CELL_CM / 2) {
                 int i, j;
-                if (!cell(x + r * c - side * s, y + r * s + side * c, i, j)) { m |= bit; break; }
+                if (!cell(x + r * c - side * s, y + r * s + side * c, i, j)) { if (!MAP_SLIDE) m |= bit; break; }   // (the edge: no wall)
                 if (blocked(i, j) && (!recent_ms || (hit[at(i, j)] && now_ - hit[at(i, j)] < recent_ms))) { m |= bit; break; }
             }
         return m;
@@ -263,8 +270,10 @@ struct ExploreMap {
             for (double r = 12; r <= cm; r += MAP_CELL_CM / 2) {
                 int i, j;
                 char t[96];
-                if (!cell(x + r * c - side * s, y + r * s + side * c, i, j)) snprintf(t, sizeof(t), "%s %.0f cm: the map's edge", LANE[l], r);
-                else if (blocked(i, j) && (!recent_ms || (hit[at(i, j)] && now_ - hit[at(i, j)] < recent_ms)))
+                if (!cell(x + r * c - side * s, y + r * s + side * c, i, j)) {
+                    if (MAP_SLIDE) break;
+                    snprintf(t, sizeof(t), "%s %.0f cm: the map's edge", LANE[l], r);
+                } else if (blocked(i, j) && (!recent_ms || (hit[at(i, j)] && now_ - hit[at(i, j)] < recent_ms)))
                     snprintf(t, sizeof(t), "%s %.0f cm: %s %.1f s ago, count %d", LANE[l], r, BY[by[at(i, j)] & 3],
                              (now_ - hit[at(i, j)]) / 1000.0, o(at(i, j)));
                 else continue;
@@ -286,6 +295,19 @@ struct ExploreMap {
             }
         }
         return false;
+    }
+
+    // ROBU at x, y: near the edge (MAP_SLIDE_CM), the map moves along. p: a plan made on it, its way (cells) moved too
+    // (places in cm stay as they are)
+    struct Plan;
+    bool slide(double x, double y, Plan* p = nullptr);
+    template <class T> static void slide_cells(T* a, int di, int dj) {
+        std::vector<T> old(a, a + MAP_N * MAP_N);
+        for (int j = 0; j < MAP_N; j++)
+            for (int i = 0; i < MAP_N; i++) {
+                int i0 = i + di, j0 = j + dj;
+                a[at(i, j)] = i0 >= 0 && j0 >= 0 && i0 < MAP_N && j0 < MAP_N ? old[at(i0, j0)] : T(0);
+            }
     }
 
     // passable for ROBU (10 cm round, a cell is 20): not blocked (next to blocked costs more: near())
@@ -481,7 +503,7 @@ struct ExploreMap {
         int span = std::max(std::max(i1 - i0, j1 - j0) + 3, 20);   // at least 4 m across
         double mi = (i0 + i1) / 2.0, mj = (j0 + j1) / 2.0, k = (double)px / span;
         auto to = [&](double wx, double wy) {   // world cm -> image (y up)
-            double fi = wx / MAP_CELL_CM + MAP_N / 2, fj = wy / MAP_CELL_CM + MAP_N / 2;
+            double fi = wx / MAP_CELL_CM + MAP_N / 2 - oi_, fj = wy / MAP_CELL_CM + MAP_N / 2 - oj_;
             return cv::Point2d(px / 2.0 + (fi - mi - 0.5) * k, px / 2.0 - (fj - mj - 0.5) * k);
         };
         for (int j = 0; j < MAP_N; j++)
@@ -521,5 +543,32 @@ struct ExploreMap {
         cv::putText(img, t, cv::Point(6, px - 6), cv::FONT_HERSHEY_SIMPLEX, 0.35, cv::Scalar(165, 152, 142), 1, cv::LINE_AA);
     }
 };
+
+inline bool ExploreMap::slide(double x, double y, Plan* p) {
+    int i, j, near_edge = (int)(MAP_SLIDE_CM / MAP_CELL_CM);
+    if (!MAP_SLIDE) return false;
+    cell(x, y, i, j);
+    int di = i < near_edge || i >= MAP_N - near_edge ? i - MAP_N / 2 : 0;
+    int dj = j < near_edge || j >= MAP_N - near_edge ? j - MAP_N / 2 : 0;
+    if (!di && !dj) return false;
+    slide_cells(occ, di, dj);
+    slide_cells(heard, di, dj);
+    slide_cells(seen, di, dj);
+    slide_cells(visited, di, dj);
+    slide_cells(tried, di, dj);
+    slide_cells(hit, di, dj);
+    slide_cells(by, di, dj);
+    oi_ += di;
+    oj_ += dj;
+    if (p) {
+        std::vector<int> way;
+        for (int c : p->path) {
+            int a = c % MAP_N - di, b = c / MAP_N - dj;
+            if (a >= 0 && b >= 0 && a < MAP_N && b < MAP_N) way.push_back(at(a, b));
+        }
+        p->path.swap(way);
+    }
+    return true;
+}
 
 #endif
