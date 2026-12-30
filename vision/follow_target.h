@@ -144,7 +144,7 @@ struct FollowTarget {
     // view (49.6 degrees across), so the views overlap; tilt rows: a doll held up, level, on the
     // floor. It starts where the doll was last seen and always goes on to the nearest unvisited one.
     static constexpr double SEARCH_PANS[5] = {20, 55, 90, 125, 160};
-    static constexpr double SEARCH_TILTS[3] = {65, 90, 112};
+    static constexpr double SEARCH_TILTS[3] = {(double)aim_tilt(-20.5), (double)aim_tilt(4.5), (double)aim_tilt(26.5)};
     static constexpr unsigned SEARCH_DWELL_MS = 800;   // the late video, then ~16 frames: each of the 9 tiles magnified ~2 times
     static constexpr unsigned MANUAL_PAUSE_MS = 3000;   // the camera moved by hand: no search this long
     // fallback, without head telemetry: step most of the way, then wait for frames taken after it
@@ -250,12 +250,12 @@ struct FollowTarget {
     // at the hands, the middle and the feet so the frames are sharp. Not finding the doll on them is no reason to
     // stop: they may hold it facing away. Only the doll seen again, or the person lost, ends CARRIER
     static constexpr double CARRIER_HANDS_CM = 80, CARRIER_FEET_CM = 12, CARRIER_VIEW_DEG = 30;   // of the 38 deg view
-    double carrier_tilt_up = 40;   // the highest look (the servo's degrees: the camera's axis 45 up)
+    double carrier_tilt_up = aim_tilt(-45.5);   // the highest look (the camera's axis 45 up)
     static constexpr unsigned CARRIER_DWELL_MS = 450;
     // HANDS FIRST (ride 20261228_203652 at 188, 827 and 912 s: Mickey lifted close by, seen up to 80 degrees above level;
     // the person not seen yet, the head dropped to the floor and saw the sofa): picked up off the floor (over LIFTED_CM), the
     // head stays up at the hands' height for HANDS_FIRST_MS, and on the side they went to while they are not seen
-    static constexpr double LIFTED_CM = 40, LIFTED_TILT_UP = 25, LIFTED_NEAR_CM = 70;   // (further off, legs and hands show together)
+    static constexpr double LIFTED_CM = 40, LIFTED_TILT_UP = aim_tilt(-60.5), LIFTED_NEAR_CM = 70;   // (further off, legs and hands show together)
     static constexpr unsigned HANDS_FIRST_MS = 1350;
     bool hands_first = true;    // (false: as before; the simulator's comparison)
     bool lifted_ = false;
@@ -511,7 +511,7 @@ struct FollowTarget {
                 double s = carrier_side_ >= 0 ? 1 : -1;
                 int i = std::min(5u, (gone - CHASE_UNSEEN_MS) / CHASE_DWELL_MS);
                 aim = std::max(15.0, std::min(165.0, chase_from_ - bw(now) + s * CHASE_LOOK_DEG[i]));
-                want_t = lifted_ ? std::min(78.0, hands) : 78;   // legs and hands from 1 m on
+                want_t = lifted_ ? std::min((double)aim_tilt(-7.5), hands) : aim_tilt(-7.5);   // legs and hands from 1 m on
                 if (std::fabs(aim - pan) < DEADBAND_DEG && std::fabs(want_t - tilt) < DEADBAND_DEG) return false;
                 return move(aim, std::min(tilt_max, want_t), now, pan, tilt, tilt_max);
             }

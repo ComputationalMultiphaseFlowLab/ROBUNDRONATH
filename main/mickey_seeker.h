@@ -160,7 +160,7 @@ static const double   SEEK_SPIN_ROOM_CM = 30;    // toward the side LOOK's senso
                                                  // sweeps round); under this both sides: back off first
 static const int      SEEK_SCAN_N       = 4;
 static const int      SEEK_SCAN_PAN[SEEK_SCAN_N] = {look_pan(20), look_pan(67), look_pan(113), look_pan(160)};   // 47 apart: the view is 50 wide
-static const int      SEEK_SCAN_TILT    = look_tilt(96);    // the camera's axis 10.5 degrees down (it looks 4.5 down at tilt 90): the
+static const int      SEEK_SCAN_TILT    = aim_tilt(10.5);   // the camera's axis 10.5 degrees down (head_config.h): the
                                                  // floor from 20 cm; a floor doll's middle is level with the camera
 static const unsigned SEEK_DWELL_MS     = 700;   // each position looked at this long once the head is there
                                                  // (the video's delay, detection, three sightings)
@@ -170,11 +170,11 @@ static const unsigned SEEK_DWELL_MS     = 700;   // each position looked at this
 // from 0.4 to 1.7 m away; SEEK_SCAN_TILT shows them from ~4.5 m on) from the side he left on, then the floor's row back
 static int            SEEK_UP_LOOK      = 2;     // 0: as before; 1: every LOOK one row, at SEEK_UP_MID_TILT; 2: and every second LOOK both
                                                  // rows (seek_sim: both rows every LOOK, or in the first, tracked him less)
-static int            SEEK_UP_MID_TILT  = look_tilt(70);    // one row, no slower: 3.5 degrees down to 34.5 up: hands from ~1 m, a floor doll from ~2 m
+static int            SEEK_UP_MID_TILT  = aim_tilt(-15.5);    // one row, no slower: 3.5 degrees down to 34.5 up: hands from ~1 m, a floor doll from ~2 m
 static const double   SEEK_UP_CM        = 40;
 static const int      SEEK_UP_N         = 2;     // (this many sightings running, up or down again: one box is noisy)
 static const unsigned SEEK_UP_MS        = 60000;
-static int            SEEK_UP_TILT      = look_tilt(44);
+static int            SEEK_UP_TILT      = aim_tilt(-41.5);
 static const unsigned SEEK_UP_ROW_MS    = 150;   // the head's move between the rows, on top of the dwell
 static const unsigned SEEK_LOOK_MAX_MS  = 6000;  // a LOOK at most this long (the head not getting there)
 static const int      SEEK_ROAM_POWER   = 450;   // roaming: obstacle avoidance's top power (it uses 490)
@@ -291,11 +291,11 @@ static const double   SEEK_PURSUE_STEER_BAND_DEG = 2;   // driving after the dol
 static const double   SEEK_PURSUE_STEER_DEG = 2;        // ... one balance step per this many degrees   // the head straight ahead this long before ROBU moves
 static const unsigned SEEK_PURSUE_UNSEEN_MS = 700;   // still, the doll not in the picture this long: turn to where it is reckoned
 static const unsigned SEEK_PURSUE_RECKON_MS = 30000; // gone round something: back toward where the doll was reckoned, if this recent   // driving and stopping alternate no faster than this   // lost while following: the head searches this long first
-static const double   SEEK_SONAR_TILT_MAX = 97;      // the head tilted down further: the sonar hears the floor
+static const double   SEEK_SONAR_TILT_MAX = aim_tilt(11.5);      // the head tilted down further: the sonar hears the floor
 // tilted up further than this it hears the person, table tops, things on shelves: no walls on the floor map from that (ride
 // 20261228_091822: 22% of the readings put there; 3 of 4 false walls traced). Driving with the head up, a level
 // look for SEEK_LEVEL_MS every SEEK_LEVEL_EVERY_MS (0: never; seek_sim: no better following, no fewer bumps)
-static double         SEEK_SONAR_TILT_MIN = 75;
+static double         SEEK_SONAR_TILT_MIN = aim_tilt(-10.5);
 static unsigned       SEEK_LEVEL_EVERY_MS = 0;
 static const unsigned SEEK_LEVEL_MS = 300;
 static int            SEEK_LOOKS_HERE = 3;           // looks at unseen floor from one place: then somewhere else (0: no limit)

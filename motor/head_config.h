@@ -18,7 +18,9 @@ static const int PAN_RIGHT_MIN = 0;     // furthest right
 static const int TILT_UP_MIN   = 0;     // furthest up
 static const int TILT_DOWN_MAX = 145;   // furthest down (measured on ROBU 2026-12-25)
 // what the camera still looks above (+) or below (-) level at TILT_LEVEL, degrees; 0 once that is truly level
-static constexpr double HEAD_PITCH_DEG = -4.5;
+// (measured 30 Dec 2026, a box on tile joints: 3.8 up come to from above, 2.3 from below: the middle; measure
+// again, with floor_cam.txt, after TILT_LEVEL or the camera is changed)
+static constexpr double HEAD_PITCH_DEG = 3;
 // following and searching keep this far inside the limits (a servo pressed against its stop stalls)
 static const int HEAD_MARGIN_DEG = 10;
 
@@ -37,7 +39,9 @@ template <class T> constexpr T head_clamp(T v, T lo, T hi) { return v < lo ? lo 
 // one of the code's angles, held within the limits
 template <class T> constexpr T look_pan(T pan)   { return head_clamp<T>(pan, LOOK_RIGHT_MIN, LOOK_LEFT_MAX); }
 template <class T> constexpr T look_tilt(T tilt) { return head_clamp<T>(tilt, LOOK_UP_MIN, LOOK_DOWN_MAX); }
-// ... and the servo's angle for it
+// the code's tilt that points the camera this many degrees below (-: above) the horizon
+constexpr int aim_tilt(double down) { return look_tilt((int)(90 + down + HEAD_PITCH_DEG + 0.5)); }
+// ... and the servo's angle for one of the code's angles
 constexpr double servo_pan(double pan)   { return look_pan(pan) - 90 + PAN_LEVEL; }
 constexpr double servo_tilt(double tilt) { return look_tilt(tilt) - 90 + TILT_LEVEL; }
 

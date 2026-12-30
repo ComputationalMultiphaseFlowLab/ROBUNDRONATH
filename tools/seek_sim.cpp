@@ -76,7 +76,11 @@ double CARRY_V = 0;                          // 20261228_000545: lifted in 0.5 s
 const double SPECULAR_DEG = 40;              // the sonar hears a wall only within this of square on (or its corners)
 const double THIN_HEARD_CM = 25;             // ... and a thin leg only this close
 // SIM_TOPS: the head tilted up past UP_TILT, this share of the pings hear the table top over thin legs (0: none)
-double TOPS_P = 0.6; const double UP_TILT = 75; bool hear_tops = false;
+double TOPS_P = 0.6;
+// SIM_PITCH: where the simulated camera really looks at tilt 90, + up (default: as head_config.h says)
+const double CAM_PITCH = getenv("SIM_PITCH") ? atof(getenv("SIM_PITCH")) : HEAD_PITCH_DEG;
+const double UP_TILT = 90 - 10.5 + CAM_PITCH;
+bool hear_tops = false;
 // SIM_BAG=1: a thing by the doll's first place the general model takes for a person (ride 20261228_151530, a backpack)
 bool bag_on = false; double bag_x = 0, bag_y = 0;
 double ray(double x, double y, double a, bool sonar) {
@@ -234,8 +238,8 @@ struct Robu {
         }
         // the floor: the sensor on the head, tilted down, hears it (ride 20261227_160612: at tilt 99-101 the median
         // reading was 40 cm, 78% under 60 cm; at 96-98 a few more short readings than level)
-        if (tilt >= 99 && U() < FLOOR_ECHO_P) d = min(d, 30 + 25 * U());
-        else if (tilt >= 96 && U() < 0.05) d = min(d, 45 + 15 * U());
+        if (tilt >= 90 + 13.5 + CAM_PITCH && U() < FLOOR_ECHO_P) d = min(d, 30 + 25 * U());
+        else if (tilt >= 90 + 10.5 + CAM_PITCH && U() < 0.05) d = min(d, 45 + 15 * U());
         dl = d;
         return d > 400 ? 500 : d + N(0.5);
     }
@@ -347,7 +351,7 @@ struct Robu {
 };
 
 // ---------------- the camera and the Mickey model (measured: detect_model.py) ----------------
-const double F = 692, W = 640, H = 480, CAM_PITCH = HEAD_PITCH_DEG, CAM_H = 12, DOLL_W = 15.2, DOLL_H = 25.4;
+const double F = 692, W = 640, H = 480, CAM_H = 12, DOLL_W = 15.2, DOLL_H = 25.4;
 double DET_SCALE = 1;
 // the blur: from how fast the camera turns in the room (the body's turn and the head's together: a head turning
 // back against a spin keeps the view still), SIM_BLUR_WORLD=0: from the body's turn alone (as before)

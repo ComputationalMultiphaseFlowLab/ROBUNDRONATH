@@ -1151,7 +1151,7 @@ int main(int argc, char** argv) {
             // and no further ahead when very close (turning and backing up still work)
             bool rc = !seek_req && !auto_req && !robu_auto;
             bool fresh = last_telemetry && now - last_telemetry < LINK_TIMEOUT_MS && robu_pan >= 0 && now - robu_still_at < 500;
-            bool sonar_ahead = fresh && std::abs(robu_pan - 90) <= 15 && robu_tilt <= 97 && robu_tilt >= 82;
+            bool sonar_ahead = fresh && std::abs(robu_pan - 90) <= 15 && robu_tilt <= aim_tilt(11.5) && robu_tilt >= aim_tilt(-3.5);
             double near = sonar_ahead && robu_dist > 0 ? robu_dist : -1;
             if (floor_guard_cm > 0 && now - floor_guard_at < GUARD_FLOOR_FRESH_MS && (near < 0 || floor_guard_cm < near))
                 near = floor_guard_cm;
