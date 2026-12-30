@@ -15,7 +15,7 @@ static const int PAN_LEVEL     = 90;    // the pan servo's angle with the camera
 static const int TILT_LEVEL    = 110;    // the tilt servo's angle with the camera level
 static const int PAN_LEFT_MAX  = 180;   // furthest left
 static const int PAN_RIGHT_MIN = 0;     // furthest right
-static const int TILT_UP_MIN   = 0;     // furthest up
+static const int TILT_UP_MIN   = 30;    // furthest up (83 degrees; following and searching: 73)
 static const int TILT_DOWN_MAX = 145;   // furthest down (measured on ROBU 2026-12-25)
 // what the camera still looks above (+) or below (-) level at TILT_LEVEL, degrees; 0 once that is truly level
 // (measured 30 Dec 2026, a box on tile joints: 3.8 up come to from above, 2.3 from below: the middle; measure
