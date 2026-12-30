@@ -123,6 +123,8 @@ public:
     bool head_still_moving = false;         // never turn the head while ROBU moves (Find Mickey): its
                                             // glances aside and rolling looks stop ROBU first
     double limit_edges = 0, stop_cm = 0;
+    double want_deg = 1e9;                  // where ROBU wants to get to (from ahead, left +; 1e9: just on ahead): of the ways
+                                            // with room, one toward it (Find Mickey: what may be Mickey, far off)
     std::function<void(const char*)> log;   // each message, also printed
     // ROBU ended step g by itself: why 1 its edge limit, 2 something close ahead
     void robu_done(int g, int why, unsigned now)
@@ -568,7 +570,8 @@ private:
         for (int i = 0; i < SCAN_N; i++) {
             double r = room_toward(i, half_width);
             int side = i * AUTO_SCAN_STEP > 90 ? 1 : i * AUTO_SCAN_STEP < 90 ? -1 : 0;
-            double score = r / (1 + AUTO_AHEAD_BIAS * fabs(i * AUTO_SCAN_STEP - 90.0) / 90.0);
+            double to = want_deg > 1e8 ? 0 : std::max(-90.0, std::min(90.0, want_deg));
+            double score = r / (1 + AUTO_AHEAD_BIAS * fabs(i * AUTO_SCAN_STEP - 90.0 - to) / 90.0);
             if (side && side == last_side) score *= 1.1;
             if (score > best_score) { best_score = score; best = i; room = r; }
         }

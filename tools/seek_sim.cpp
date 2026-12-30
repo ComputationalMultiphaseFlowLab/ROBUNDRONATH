@@ -741,6 +741,9 @@ int main(int argc, char** argv) {
     if (getenv("SIM_SONAR_PAST")) SEEK_SONAR_PAST = atoi(getenv("SIM_SONAR_PAST")) != 0;
     if (getenv("SIM_SLIDE")) MAP_SLIDE = atoi(getenv("SIM_SLIDE")) != 0;
     if (getenv("SIM_GLANCE_ROUNDS")) SEEK_GLANCE_ROUNDS = atoi(getenv("SIM_GLANCE_ROUNDS"));
+    if (getenv("SIM_DETOUR_QUICK")) SEEK_DETOUR_QUICK = atoi(getenv("SIM_DETOUR_QUICK")) != 0;
+    if (getenv("SIM_UP_BACK")) SEEK_UP_BACK = atoi(getenv("SIM_UP_BACK")) != 0;
+    if (getenv("SIM_FAR_ON")) SEEK_FAR_ON = atoi(getenv("SIM_FAR_ON")) != 0;
     if (getenv("SIM_HOLD_MS")) HOLD_MS = atoi(getenv("SIM_HOLD_MS"));
     if (getenv("SIM_LIFT_MS")) LIFT_MS = atoi(getenv("SIM_LIFT_MS"));
     if (getenv("SIM_CARRY_V")) CARRY_V = atof(getenv("SIM_CARRY_V"));
