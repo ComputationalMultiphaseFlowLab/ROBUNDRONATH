@@ -246,6 +246,17 @@ static const unsigned SEEK_PURSUE_TURN_MS = 200;    // ... this long: ROBU spins
 static const double   SEEK_PURSUE_AHEAD_DEG = 8;    // ROBU drives only with the doll within this of the picture's middle
 static const double   SEEK_PURSUE_GO_CM = 85, SEEK_PURSUE_HOLD_CM = 65;   // drive beyond GO, until HOLD (close: the doll large in the picture)
 static const double   SEEK_PURSUE_CARRIER_GO_CM = 130, SEEK_PURSUE_CARRIER_HOLD_CM = 100;   // a person: further off
+// HELD UP: the doll's distance is along the line of sight; ROBU drives on the floor (ride 20261229_230821 at 517 s: the doll at
+// a hand's height still 113 cm off, ROBU 85 cm from the feet and driving on, to 9 cm; 20261230_115929: lost four times
+// within 1 m, 48-73 degrees up). So: its distance along the floor, and off the floor (over SEEK_UP_CM) kept as far
+// off as a person (CARRIER_GO, CARRIER_HOLD)
+static bool           SEEK_FLOOR_DIST = true;
+static const double   SEEK_UP_KEEP_CM = 10;      // held up till this much lower than SEEK_UP_CM
+// close to the doll, the sonar level and ahead reading at least to where the way is checked: no wall there, whatever
+// the map says (20261230_115929: "walls" 12 and 22 cm ahead, the sonar 54 and 45 cm, the doll in view at 70)
+static bool           SEEK_SONAR_PAST = true;
+static const double   SEEK_SONAR_PAST_CM = 5;    // ... this much short of it will do
+static const double   SEEK_SONAR_PAST_NEAR_CM = 100;   // ... only with the doll in view and this near (further off: the map's walls count)
 static const unsigned SEEK_PURSUE_BLIND_MS = 500;   // the doll unseen this long: no driving (turning still)
 static unsigned       SEEK_PURSUE_MAP_RECENT_MS = 30000;   // following the doll: only map walls put there this recently
 // a wall on the map at a side and the sonar clear ahead: ROBU stops and the head looks at that side (ride
@@ -599,7 +610,7 @@ public:
         sonar_ok_ = fresh && level;
         bool up = head_tilt() < SEEK_SONAR_TILT_MIN;   // (what it hears then may stand on a table)
         if (fresh && cm > 0 && level && !up && !turning && fabs(head - head_before) < 2 && !on_target) map_.sonar(x_, y_, heading_ + head - 90, cm);
-        if (fresh && cm > 0 && level && fabs(head - 90) < 5) ahead_cm_ = cm;
+        if (fresh && cm > 0 && level && fabs(head - 90) < 5) { ahead_cm_ = cm; ahead_t_ = up ? 0 : now ? now : 1; }
         if (fresh && level && fabs(head - 90) < 15) ahead_clear_t_ = cm > SEEK_MAP_BUMP_CM + 25 ? (now ? now : 1) : 0;
         if (fresh && cm > 0 && cm < SEEK_OBS_CM && level && !up && !on_target && fabs(head - head_before) < 2)
             obstacle_at(heading_ + head - 90, cm, now);
@@ -947,6 +958,7 @@ private:
     // PURSUE: spinning toward the doll; driving on (stand-off hysteresis); near and verified (with Mickey);
     // following its carrier; its distance; its last direction in the room (encoder heading) and when
     bool pursue_spin_ = false, drive_on_ = false, pursue_near_ = false, pursue_carrier_ = false;
+    bool pursue_up_ = false;     // the doll is off the floor (HELD UP)
     bool stall_detour_ = false, detour_pursuit_ = false, pursue_had_carrier_ = false;
     double pursue_d_ = -1, pursue_world_ = 0, pursue_x_ = 0, pursue_y_ = 0;
     unsigned pursue_xy_t_ = 0;
@@ -958,7 +970,7 @@ private:
     double glance_cm_ = 0, glance_reach_ = 0;
     double pending_tilt_ = 90;   // this telemetry's reading is fresh and from a head about level (not the floor)
     double head_tilt() const { return head_mine_ ? sent_tilt_ : v_.head_tilt; }
-    unsigned pursue_t_ = 0, stall_at_ = 0, pursue_detour_end_ = 0, pursue_detour_end2_ = 0, ahead_clear_t_ = 0;
+    unsigned pursue_t_ = 0, stall_at_ = 0, pursue_detour_end_ = 0, pursue_detour_end2_ = 0, ahead_clear_t_ = 0, ahead_t_ = 0;   // (ahead_t_: ahead_cm_ read, the head level)
 
     void say(const char* fmt, ...) const {
         char text[600];
@@ -1244,7 +1256,7 @@ private:
         say("following Mickey%s\n", v_.carrier && !v_.track_ok ? ": the person carrying it" :
             last_dist_ > 0 ? (" (" + std::to_string((int)last_dist_) + " cm)").c_str() : "");
         enter(PURSUE, now, false);   // the head: Follow Mickey's
-        pursue_spin_ = drive_on_ = pursue_near_ = false;
+        pursue_spin_ = drive_on_ = pursue_near_ = pursue_up_ = false;
         glance_ = 0;
         spin_end_ = level_at_ = 0;
         pending_ = 0;
@@ -1359,6 +1371,12 @@ private:
         }
         double b = (track ? v_.track_pan : v_.carrier_pan) - 90;   // from ROBU's ahead, left +
         double d = track ? last_dist_ : v_.carrier_dist;
+        if (!track) pursue_up_ = false;   // (the person: their own distances)
+        else if (SEEK_FLOOR_DIST && d > 0 && v_.meas_t) {
+            double e = std::max(-80.0, std::min(80.0, 90 - v_.meas_tilt + FollowTarget::CAMERA_PITCH_DEG)) * M_PI / 180;   // above level
+            pursue_up_ = FollowTarget::CAMERA_HEIGHT_CM + d * sin(e) > SEEK_UP_CM - (pursue_up_ ? SEEK_UP_KEEP_CM : 0);
+            if (e > 0) d *= cos(e);
+        }
         pursue_world_ = heading_ + b;
         pursue_t_ = now;
         if (d > 0) {   // where on the floor map it is reckoned to be (a way round something: back toward it)
@@ -1369,8 +1387,9 @@ private:
         }
         pursue_d_ = d;
         bool seen_now = track && now - last_seen_ < SEEK_PURSUE_BLIND_MS;
-        double go = carrier ? SEEK_PURSUE_CARRIER_GO_CM : SEEK_PURSUE_GO_CM;
-        double hold = carrier ? SEEK_PURSUE_CARRIER_HOLD_CM : SEEK_PURSUE_HOLD_CM;
+        bool off = carrier || pursue_up_;   // further off
+        double go = off ? SEEK_PURSUE_CARRIER_GO_CM : SEEK_PURSUE_GO_CM;
+        double hold = off ? SEEK_PURSUE_CARRIER_HOLD_CM : SEEK_PURSUE_HOLD_CM;
         pursue_near_ = track && v_.verified && d >= 0 && d < go;
         if (track && v_.seen) backed_off_ = backed_off_ && d >= 0 && d < SEEK_BACKED_CM;
         // close and not yet the doll by the general model: wait for it, a while (VERIFY)
@@ -1515,6 +1534,8 @@ private:
         // (short of the doll: it and what is next to it are on the map too; close to it, the bumper shorter)
         double reach = d < 0 ? SEEK_MAP_BUMP_CM : std::min(SEEK_MAP_BUMP_CM, d - SEEK_PURSUE_NEAR_CLEAR_CM);
         bool check = go_on && reach >= 15;
+        if (SEEK_SONAR_PAST && now - last_seen_ < SEEK_PURSUE_BLIND_MS && d > 0 && d < SEEK_SONAR_PAST_NEAR_CM && ahead_t_ &&
+            now - ahead_t_ < 600 && ahead_cm_ >= reach - SEEK_SONAR_PAST_CM) sonar_clear = true;
         // (only walls put on the map lately: ride 20261227_182745, twenty DETOURs for old walls on open floor)
         int lanes = check ? map_.lanes_blocked(x_, y_, heading_, reach, SEEK_PURSUE_MAP_RECENT_MS) : 0;
         int near_lanes = lanes ? map_.lanes_blocked(x_, y_, heading_, std::min(reach, SEEK_PURSUE_VEER_CM), SEEK_PURSUE_MAP_RECENT_MS) : 0;
